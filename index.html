@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="RSMS - Retail Shop Management System for Pakistani shopkeepers: POS, inventory, Udhaar and Khata, purchases and profit reports in PKR." />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>RSMS - Retail Shop Management</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://unpkg.com/lucide@0.441.0/dist/umd/lucide.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+</head>
+<body>
+  <!-- Login screen -->
+  <div id="login-view" class="login-wrap" hidden>
+    <main class="login-card">
+      <div class="brand brand-lg">
+        <span class="brand-mark"><i data-lucide="store"></i></span>
+        <div>
+          <h1>RSMS</h1>
+          <p class="muted">Retail Shop Management System</p>
+        </div>
+      </div>
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" autocomplete="username" required />
+          <span class="field-error" id="login-email-error"></span>
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" autocomplete="current-password" required />
+          <span class="field-error" id="login-password-error"></span>
+        </div>
+        <p class="form-error" id="login-error" role="alert"></p>
+        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+      </form>
+      <p class="muted small">Demo — owner@rsms.pk / Owner@123 · cashier@rsms.pk / Cashier@123</p>
+    </main>
+  </div>
+
+  <!-- App shell -->
+  <div id="app-view" class="app" hidden>
+    <a href="#main" class="skip-link">Skip to content</a>
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="brand">
+        <span class="brand-mark"><i data-lucide="store"></i></span>
+        <span class="brand-name" id="store-name">RSMS</span>
+      </div>
+      <nav id="nav"></nav>
+      <div class="sidebar-foot">
+        <div class="user-chip">
+          <span class="avatar" id="user-initials">U</span>
+          <div class="user-meta">
+            <strong id="user-name"></strong>
+            <span class="muted small" id="user-role"></span>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-block" id="logout-btn"><i data-lucide="log-out"></i> Logout</button>
+      </div>
+    </aside>
+
+    <div class="content-wrap">
+      <header class="topbar">
+        <button class="btn btn-ghost icon-only" id="menu-btn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><i data-lucide="menu"></i></button>
+        <nav class="breadcrumbs" aria-label="Breadcrumb"><span id="crumb"></span></nav>
+        <div class="topbar-actions">
+          <button class="btn btn-ghost icon-only" id="theme-btn" aria-label="Toggle dark theme"><i data-lucide="moon"></i></button>
+        </div>
+      </header>
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
