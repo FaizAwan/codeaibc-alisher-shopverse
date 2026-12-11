@@ -27,6 +27,9 @@ export function renderPOS(root) {
     ["Cash", "Bank Transfer", "Card", "JazzCash", "EasyPaisa"].map((m) => h("option", { value: m }, m)));
   const errBox = h("p", { class: "form-error", role: "alert" });
 
+  // Only products that are not soft-deleted can be sold.
+  const sellable = () => store.activeProducts().filter((p) => p.active);
+
   function totals() {
     const subtotal = cart.reduce((s, i) => s + i.unitPrice * i.qty, 0);
     const discount = Math.min(toPaisa(discountInput.value), subtotal);
@@ -49,8 +52,8 @@ export function renderPOS(root) {
   function matches(q) {
     const s = q.trim().toLowerCase();
     if (!s) return [];
-    return db.products.filter((p) => p.active && (p.barcode === s || p.code.toLowerCase() === s ||
-      p.name.toLowerCase().includes(s) || p.code.toLowerCase().includes(s))).slice(0, 8);
+    return sellable().filter((p) => p.barcode === s || p.code.toLowerCase() === s ||
+      p.name.toLowerCase().includes(s) || p.code.toLowerCase().includes(s)).slice(0, 8);
   }
 
   function renderSuggest() {
@@ -72,7 +75,7 @@ export function renderPOS(root) {
 
   function paintGrid() {
     grid.innerHTML = "";
-    db.products.filter((p) => p.active).slice(0, 24).forEach((p) => {
+    sellable().slice(0, 24).forEach((p) => {
       grid.appendChild(h("button", { class: "product-tile", role: "listitem", disabled: p.stock <= 0 && !db.settings.allowNegativeStock, onclick: () => addToCart(p) },
         h("span", { class: "pname" }, p.name),
         h("span", { class: "muted small" }, money(p.retailPrice)),
@@ -130,7 +133,7 @@ export function renderPOS(root) {
       h("div", { class: "grand" }, h("span", {}, "Grand total"), h("span", { id: "pos-grand" }, money(t.grand))),
       h("div", {}, h("span", {}, "Received"), h("span", {}, money(tendered))),
       h("div", {}, h("span", {}, "Change"), h("span", {}, money(change))),
-      h("div", {}, h("span", {}, "Udhaar (credit)"), h("span", { class: creditDue > 0 ? "" : "" }, money(creditDue)))
+      h("div", {}, h("span", {}, "Udhaar (credit)"), h("span", {}, money(creditDue)))
     );
   }
 
@@ -188,7 +191,7 @@ export function renderPOS(root) {
   }
 
   function showHolds() {
-    const list = db.holds;
+    const list = store.get().holds;
     const body = h("div", {}, list.length ? list.map((hd) => h("div", { class: "cart-line" },
       h("div", {}, h("strong", {}, fmtDateTime(hd.at)), h("div", { class: "muted small" }, `${hd.cart.length} item(s)`)),
       h("div", { class: "toolbar", style: "margin:0" },
@@ -227,7 +230,7 @@ export function renderPOS(root) {
     if (e.key === "Enter") {
       e.preventDefault();
       const q = search.value.trim().toLowerCase();
-      const exact = db.products.find((p) => p.active && (p.barcode === q || p.code.toLowerCase() === q));
+      const exact = sellable().find((p) => p.barcode === q || p.code.toLowerCase() === q);
       if (exact) return pick(exact);
       const first = matches(search.value)[0];
       if (first) pick(first); else toast("No product found", "error");

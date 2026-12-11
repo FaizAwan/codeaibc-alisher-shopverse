@@ -15,6 +15,9 @@ export function renderReports(root) {
     return d >= state.from && d <= state.to;
   }
 
+  // Sales keep referencing deleted products by ID, so names resolve against every product record.
+  const productName = (id) => store.get().products.find((p) => p.id === id)?.name || "Deleted product";
+
   function profitLoss() {
     const db = store.get();
     const sales = db.sales.filter((s) => s.status === "completed" && inRange(s.date));
@@ -40,7 +43,8 @@ export function renderReports(root) {
       ["Net profit", net],
     ];
 
-    const wrap = h("div", {},
+    if (!canSeeCost) return h("p", { class: "muted" }, "Your role cannot view profit and cost details.");
+    return h("div", {},
       h("div", { class: "grid grid-kpi", style: "margin-bottom:1rem" },
         kpi("Net sales", money(revenue), `${sales.length} invoice(s)`),
         kpi("Gross profit", money(grossProfit), revenue ? `${Math.round((grossProfit / revenue) * 100)}% margin` : ""),
@@ -52,13 +56,12 @@ export function renderReports(root) {
         { label: "Line", render: (r) => r[0] },
         { label: "Amount", num: true, render: (r) => money(r[1]) },
       ], rows.map((r) => ({ 0: r[0], 1: r[1] })), { empty: "No data for this period." }));
-    if (!canSeeCost) return h("p", { class: "muted" }, "Your role cannot view profit and cost details.");
-    return wrap;
   }
 
   function valuation() {
     const db = store.get();
-    const items = db.products.map((p) => ({ ...p, costValue: p.stock * p.purchasePrice, retailValue: p.stock * p.retailPrice }));
+    // Stock valuation covers current, non-deleted products only.
+    const items = store.activeProducts().map((p) => ({ ...p, costValue: p.stock * p.purchasePrice, retailValue: p.stock * p.retailPrice }));
     const totalCost = items.reduce((a, r) => a + r.costValue, 0);
     const totalRetail = items.reduce((a, r) => a + r.retailValue, 0);
     return h("div", {},
@@ -79,6 +82,7 @@ export function renderReports(root) {
       { label: "Invoice", render: (s) => s.invoiceNo },
       { label: "Date", render: (s) => (s.date || "").slice(0, 10) },
       { label: "Customer", render: (s) => db.customers.find((c) => c.id === s.customerId)?.name || "-" },
+      { label: "Items", render: (s) => s.items.map((i) => `${productName(i.productId)} x${i.qty}`).join(", ") || "-" },
       { label: "Total", num: true, render: (s) => money(s.grandTotal) },
       { label: "Paid", num: true, render: (s) => money(s.paid) },
       { label: "Udhaar", num: true, render: (s) => money(s.creditAmount) },
@@ -89,13 +93,16 @@ export function renderReports(root) {
   function exportCurrent() {
     const db = store.get();
     if (state.type === "sales") {
-      const rows = [["Invoice", "Date", "Customer", "Total (Rs.)", "Paid (Rs.)", "Udhaar (Rs.)", "Status"]];
-      db.sales.filter((s) => inRange(s.date)).forEach((s) => rows.push([s.invoiceNo, s.date, db.customers.find((c) => c.id === s.customerId)?.name || "", s.grandTotal / 100, s.paid / 100, s.creditAmount / 100, s.status]));
+      const rows = [["Invoice", "Date", "Customer", "Items", "Total (Rs.)", "Paid (Rs.)", "Udhaar (Rs.)", "Status"]];
+      db.sales.filter((s) => inRange(s.date)).forEach((s) => rows.push([
+        s.invoiceNo, s.date, db.customers.find((c) => c.id === s.customerId)?.name || "",
+        s.items.map((i) => `${productName(i.productId)} x${i.qty}`).join("; "),
+        s.grandTotal / 100, s.paid / 100, s.creditAmount / 100, s.status]));
       return downloadCSV(`sales-${state.from}-to-${state.to}.csv`, rows);
     }
     if (state.type === "valuation") {
       const rows = [["Code", "Product", "Stock", "Cost (Rs.)", "Retail (Rs.)", "Cost value (Rs.)", "Retail value (Rs.)"]];
-      db.products.forEach((p) => rows.push([p.code, p.name, p.stock, p.purchasePrice / 100, p.retailPrice / 100, (p.stock * p.purchasePrice) / 100, (p.stock * p.retailPrice) / 100]));
+      store.activeProducts().forEach((p) => rows.push([p.code, p.name, p.stock, p.purchasePrice / 100, p.retailPrice / 100, (p.stock * p.purchasePrice) / 100, (p.stock * p.retailPrice) / 100]));
       return downloadCSV("stock-valuation.csv", rows);
     }
     const rows = [["Line", "Amount (Rs.)"]];

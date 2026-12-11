@@ -8,8 +8,10 @@ export function renderPurchases(root) {
   const db = store.get();
   const lines = []; // {productId, name, qty, cost}
 
+  // Only active, non-deleted products can be purchased.
+  const buyable = store.activeProducts();
   const supplierSel = select(db.suppliers.map((s) => ({ value: s.id, label: s.name })), { id: "pu-supplier" });
-  const productSel = select(db.products.map((p) => ({ value: p.id, label: `${p.name} (stock ${p.stock})` })), { id: "pu-product" });
+  const productSel = select(buyable.map((p) => ({ value: p.id, label: `${p.name} (stock ${p.stock})` })), { id: "pu-product" });
   const qtyInput = input({ id: "pu-qty", type: "number", min: "1", step: "1", value: "1" });
   const costInput = input({ id: "pu-cost", type: "number", min: "0", step: "0.01", placeholder: "Cost per unit (Rs.)" });
   const discInput = input({ id: "pu-disc", type: "number", min: "0", step: "0.01", value: "0" });
@@ -48,9 +50,9 @@ export function renderPurchases(root) {
 
   function addLine() {
     err.textContent = "";
-    const p = db.products.find((x) => x.id === productSel.value);
+    const p = store.activeProducts().find((x) => x.id === productSel.value);
     const qty = Number(qtyInput.value);
-    const cost = toPaisa(costInput.value) || p.purchasePrice;
+    const cost = toPaisa(costInput.value) || (p && p.purchasePrice);
     if (!p || !(qty > 0)) return (err.textContent = "Enter a valid quantity");
     lines.push({ productId: p.id, name: p.name, qty, cost });
     qtyInput.value = "1"; costInput.value = "";
@@ -74,6 +76,7 @@ export function renderPurchases(root) {
       paidInput.value = "0"; discInput.value = "0"; shipInput.value = "0";
       paintLines();
       listBox.innerHTML = ""; listBox.appendChild(history());
+      suppliersBox.innerHTML = ""; suppliersBox.appendChild(suppliers());
     } catch (e) { err.textContent = e.message; }
   }
 
@@ -98,12 +101,12 @@ export function renderPurchases(root) {
     return table([
       { label: "Invoice", render: (p) => p.invoiceNo },
       { label: "Date", render: (p) => fmtDateTime(p.date) },
-      { label: "Supplier", render: (p) => db.suppliers.find((s) => s.id === p.supplierId)?.name || "-" },
+      { label: "Supplier", render: (p) => store.get().suppliers.find((s) => s.id === p.supplierId)?.name || "-" },
       { label: "Items", num: true, render: (p) => p.items.length },
       { label: "Total", num: true, render: (p) => money(p.total) },
       { label: "Paid", num: true, render: (p) => money(p.paid) },
       { label: "Credit", num: true, render: (p) => p.credit > 0 ? badge(money(p.credit), "warning") : money(0) },
-    ], db.purchases.slice(0, 30), { empty: "No purchases yet." });
+    ], store.get().purchases.slice(0, 30), { empty: "No purchases yet." });
   }
 
   function suppliers() {
@@ -112,7 +115,7 @@ export function renderPurchases(root) {
       { label: "Phone", render: (s) => s.phone || "-" },
       { label: "Owed (Khata)", num: true, render: (s) => money(store.supplierBalance(s.id)) },
       { label: "", render: (s) => h("button", { class: "btn btn-sm", disabled: store.supplierBalance(s.id) <= 0, onclick: () => paySupplierDialog(s) }, "Pay") },
-    ], db.suppliers, { empty: "No suppliers." });
+    ], store.get().suppliers, { empty: "No suppliers." });
   }
 
   const suppliersBox = h("div");

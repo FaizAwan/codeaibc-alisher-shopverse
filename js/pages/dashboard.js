@@ -6,6 +6,8 @@ export function renderDashboard(root) {
   const db = store.get();
   const today = todayISO();
   const monthPrefix = today.slice(0, 7);
+  // Soft-deleted products are excluded from stock KPIs and alerts.
+  const products = store.activeProducts();
 
   const salesToday = db.sales.filter((s) => s.status === "completed" && s.date.slice(0, 10) === today);
   const salesMonth = db.sales.filter((s) => s.status === "completed" && s.date.startsWith(monthPrefix));
@@ -16,9 +18,9 @@ export function renderDashboard(root) {
   const cogs = db.sales.filter((s) => s.status === "completed").reduce((a, s) => a + s.items.reduce((x, i) => x + i.costAtSale * i.qty, 0), 0);
   const expensesTotal = db.expenses.reduce((a, e) => a + e.amount, 0);
   const netProfit = salesTotal - cogs - expensesTotal;
-  const stockValue = db.products.reduce((a, p) => a + p.stock * p.purchasePrice, 0);
-  const lowStock = db.products.filter((p) => p.stock > 0 && p.stock <= p.minStock).length;
-  const outStock = db.products.filter((p) => p.stock <= 0).length;
+  const stockValue = products.reduce((a, p) => a + p.stock * p.purchasePrice, 0);
+  const lowStock = products.filter((p) => p.stock > 0 && p.stock <= p.minStock).length;
+  const outStock = products.filter((p) => p.stock <= 0).length;
   const receivables = db.customers.reduce((a, c) => a + store.customerBalance(c.id), 0);
   const payables = db.suppliers.reduce((a, s) => a + store.supplierBalance(s.id), 0);
 
@@ -50,7 +52,7 @@ export function renderDashboard(root) {
     { empty: "No sales yet. Open POS to make your first sale." }
   );
 
-  const lows = db.products.filter((p) => p.stock <= p.minStock);
+  const lows = products.filter((p) => p.stock <= p.minStock);
   const lowList = h("ul", { class: "stack", style: "list-style:none;padding:0;margin:0" },
     lows.length
       ? lows.map((p) => h("li", {}, `${p.name}: ${p.stock} left`, " ", badge(p.stock <= 0 ? "Out" : "Low", p.stock <= 0 ? "danger" : "warning")))
