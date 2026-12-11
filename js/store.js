@@ -246,14 +246,18 @@ export const store = {
     return { mode: "soft" };
   },
 
-  // Toggle active flag locally (kept for the existing UI).
-  toggleProduct(id, user) {
-    return transaction((d) => {
-      const p = d.products.find((x) => x.id === id && !x.deleted);
-      if (!p) throw new Error("Product not found");
-      p.active = !p.active;
-      audit("product.toggle", `${p.name} active=${p.active}`, user);
+  // Activate / deactivate. Saved to the server first, then the cache is updated.
+  async toggleProduct(id) {
+    const current = db.products.find((x) => x.id === id && !x.deleted);
+    if (!current) throw new Error("Product not found");
+    const { product, message } = await api(`/products/${encodeURIComponent(id)}/active`, {
+      method: "PATCH",
+      body: { active: !current.active },
     });
+    const ui = fromServer(product);
+    db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
+    persist();
+    return { product: ui, message };
   },
 
   // Relative stock change for local sales and adjustments.

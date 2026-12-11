@@ -138,7 +138,28 @@ app.put("/api/products/:id", requireAuth, (req, res) => {
   }
 });
 
-// Soft delete keeps history intact. Records are never physically removed by the edit fix.
+// Activate / deactivate a product. Persisted to the database so it survives refresh and logout.
+app.patch("/api/products/:id/active", requireAuth, (req, res) => {
+  if (!CAN_WRITE.includes(req.user.role)) return res.status(403).json({ error: "Your role cannot change product status" });
+  const id = req.params.id;
+  const existing = db().products.find((p) => p.id === id && p.shopId === req.user.shopId && !p.deleted);
+  if (!existing) return res.status(404).json({ error: "Product not found" });
+  const active = req.body?.active === true;
+  try {
+    const product = transaction((d) => {
+      const p = d.products.find((x) => x.id === id && x.shopId === req.user.shopId);
+      p.active = active;
+      p.updatedAt = new Date().toISOString();
+      p.updatedBy = req.user.name;
+      return p;
+    });
+    res.json({ product: publicProduct(product), message: active ? "Product activated." : "Product deactivated." });
+  } catch (err) {
+    res.status(500).json({ error: "Could not update the product status in the database." });
+  }
+});
+
+// Soft delete keeps history intact. Records are never physically removed.
 app.delete("/api/products/:id", requireAuth, (req, res) => {
   if (!["Owner", "Manager"].includes(req.user.role)) return res.status(403).json({ error: "Only Owner or Manager can delete products" });
   const id = req.params.id;
