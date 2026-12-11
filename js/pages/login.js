@@ -1,4 +1,4 @@
-// Login screen: validates input, shows inline errors, calls auth.login.
+// Login screen: validates input, shows inline errors, calls auth.login (async, server-backed).
 import { auth } from "../auth.js";
 import { h, toast } from "../ui.js";
 
@@ -18,7 +18,7 @@ export function renderLogin(root, onSuccess) {
     submit
   );
 
-  form.addEventListener("submit", (e) => {
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = emailInput.value.trim();
     const password = passInput.value;
@@ -42,8 +42,10 @@ export function renderLogin(root, onSuccess) {
     }
     if (!ok) return emailInput.focus();
 
+    submit.disabled = true;
     submit.classList.add("is-loading");
-    const res = auth.login(email, password);
+    const res = await auth.login(email, password);
+    submit.disabled = false;
     submit.classList.remove("is-loading");
     if (!res.ok) {
       err.textContent = res.error;

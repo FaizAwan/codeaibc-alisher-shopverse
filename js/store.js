@@ -1,6 +1,6 @@
-// Data layer. Products are the source of truth on the server database and this file keeps a
-// read cache for the UI. Other modules still use the local store for POS, sales and khata.
-// All money is integer paisa in the local store. Product prices from the API are rupees.
+// Data layer. Products are stored on the server database; this module keeps a read cache for the UI.
+// Other modules (POS, sales, khata, purchases) still use the local cache. All money in the local
+// store is integer paisa. Product prices from the API are rupees and are converted here.
 import { uid, todayISO } from "./ui.js";
 import { api } from "./api.js";
 
@@ -121,7 +121,7 @@ function recordMovement(productId, qty, type, reference, user, reason = "") {
   });
 }
 
-// Maps a server product (rupees, field names sku/sellingPrice) to the UI shape (paisa, code/retailPrice).
+// Server product (rupees, sku/sellingPrice) -> UI shape (paisa, code/retailPrice).
 function fromServer(p) {
   return {
     id: p.id,
@@ -145,7 +145,7 @@ function fromServer(p) {
   };
 }
 
-// Converts UI product data (paisa) into the server payload (rupees).
+// UI product (paisa) -> server payload (rupees).
 function toServer(data) {
   return {
     name: data.name,
@@ -174,7 +174,7 @@ export const store = {
     persist();
   },
 
-  // Loads all products of the signed-in shop from the database. Call after login and on page load.
+  // Fetches every product and category of the signed-in shop from the database.
   async loadProducts() {
     const { products } = await api("/products");
     db.products = products.map(fromServer);
@@ -220,25 +220,25 @@ export const store = {
   },
 
   // ---------- Products (server-backed) ----------
-  // Create: the product is only added to the cache after the server confirms the database save.
+  // Create: cache is updated only after the server confirms the insert.
   async saveProduct(data) {
     if (data.id) return this.updateProduct(data);
-    const { product } = await api("/products", { method: "POST", body: toServer(data) });
-    const ui = fromServer(product);
-    db.products.push(ui);
+    const { product, message } = await api("/products", { method: "POST", body: toServer(data) });
+    db.products.push(fromServer(product));
     persist();
-    return ui;
+    return { product: fromServer(product), message: message || "Product added successfully." };
   },
 
-  // Edit by unique ID. Updates the existing record, never creates a duplicate.
+  // Edit by unique ID. Updates the existing record and never creates a duplicate.
   async updateProduct(data) {
     const { product, message } = await api(`/products/${encodeURIComponent(data.id)}`, { method: "PUT", body: toServer(data) });
     const ui = fromServer(product);
     db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
     persist();
-    return { product: ui, message };
+    return { product: ui, message: message || "Product updated successfully." };
   },
 
+  // Soft delete on the server, then removed from the cache.
   async deleteProduct(id) {
     await api(`/products/${encodeURIComponent(id)}`, { method: "DELETE" });
     db.products = db.products.filter((p) => p.id !== id);
@@ -246,7 +246,7 @@ export const store = {
     return { mode: "soft" };
   },
 
-  // Activate / deactivate. Saved to the server first, then the cache is updated.
+  // Activate / deactivate by ID (page passes the ID only). Saved to the server first.
   async toggleProduct(id) {
     const current = db.products.find((x) => x.id === id && !x.deleted);
     if (!current) throw new Error("Product not found");
