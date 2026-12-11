@@ -1,14 +1,17 @@
-// Products & stock: catalogue, categories, brands, stock adjustments, movement history.
+// Products & stock: catalogue, categories, brands, stock adjustments, movement history, delete.
 import { store } from "../store.js";
 import { h, money, toPaisa, pageHead, table, pager, badge, openModal, toast, confirmDialog, field, input, select, fmtDate, fmtDateTime, downloadCSV, refreshIcons } from "../ui.js";
 import { auth } from "../auth.js";
 
 const PAGE = 10;
+// Product IDs with a delete request in flight. Prevents double submits.
+const deleting = new Set();
 
 export function renderProducts(root) {
   const user = auth.current();
   const db = store.get();
   const canEdit = ["Owner", "Manager", "Accountant"].includes(user.role);
+  const canDelete = ["Owner", "Manager"].includes(user.role);
   const state = { tab: "list", q: "", cat: "", stock: "", page: 1 };
 
   const tabs = h("div", { class: "tabs", role: "tablist" });
@@ -38,7 +41,8 @@ export function renderProducts(root) {
   function productList() {
     const wrap = h("div");
     const rows = () => {
-      const filtered = db.products.filter((p) =>
+      // Soft-deleted products are hidden from the working list.
+      const filtered = store.activeProducts().filter((p) =>
         (!state.q || (p.name + p.code + (p.barcode || "")).toLowerCase().includes(state.q.toLowerCase())) &&
         (!state.cat || p.categoryId === state.cat) &&
         (!state.stock || (state.stock === "out" ? p.stock <= 0 : state.stock === "low" ? p.stock > 0 && p.stock <= p.minStock : p.stock > p.minStock))
@@ -57,7 +61,8 @@ export function renderProducts(root) {
           canEdit ? h("button", { class: "btn btn-sm", onclick: async () => {
             const ok = await confirmDialog({ title: p.active ? "Deactivate product?" : "Activate product?", message: p.name, confirmText: "Confirm", danger: p.active });
             if (ok) { store.toggleProduct(p.id, user.name); toast("Product updated", "success"); paint(); }
-          } }, p.active ? "Deactivate" : "Activate") : null) },
+          } }, p.active ? "Deactivate" : "Activate") : null,
+          canDelete ? deleteButton(p, () => paint()) : null) },
       ];
       return { filtered, pageRows, cols };
     };
@@ -87,6 +92,52 @@ export function renderProducts(root) {
     return wrap;
   }
 
+  // Delete button with confirmation, loading state, and double-click protection.
+  function deleteButton(p, onDone) {
+    const btn = h("button", {
+      class: "btn btn-sm btn-danger",
+      "aria-label": `Delete ${p.name}`,
+      title: "Delete product",
+      onclick: () => confirmDelete(p, btn, onDone),
+    }, h("i", { "data-lucide": "trash-2" }), " Delete");
+    return btn;
+  }
+
+  async function confirmDelete(p, btn, onDone) {
+    if (deleting.has(p.id)) return; // already in flight
+    const ok = await confirmDialog({
+      title: "Delete product?",
+      message: "Are you sure you want to delete this product? This action cannot be undone.",
+      confirmText: "Confirm Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    deleting.add(p.id);
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    btn.textContent = "Deleting…";
+    try {
+      // "API" call: the store deletes exactly this product ID inside a transaction.
+      const result = store.deleteProduct(p.id, user.name);
+      toast(
+        result.mode === "soft"
+          ? "Product deleted successfully. Its sales history was kept, so it has been archived."
+          : "Product deleted successfully.",
+        "success"
+      );
+      onDone();
+    } catch (err) {
+      toast(`Could not delete product: ${err.message}`, "error");
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      btn.innerHTML = "";
+      btn.append(h("i", { "data-lucide": "trash-2" }), " Delete");
+      refreshIcons();
+    } finally {
+      deleting.delete(p.id);
+    }
+  }
+
   function productForm(p) {
     const isNew = !p;
     const v = p || { code: "", barcode: "", name: "", categoryId: db.categories[0]?.id, brandId: db.brands[0]?.id, unit: "pcs", purchasePrice: 0, retailPrice: 0, wholesalePrice: 0, stock: 0, minStock: 5, expiry: "" };
@@ -112,7 +163,7 @@ export function renderProducts(root) {
       field("Purchase price (Rs.)", f.purchasePrice), field("Retail price (Rs.)", f.retailPrice),
       field("Wholesale price (Rs.)", f.wholesalePrice), field(isNew ? "Opening stock" : "Stock (use Stock button)", f.stock),
       field("Minimum stock", f.minStock), field("Expiry date", f.expiry), err);
-    const modal = openModal({ title: isNew ? "Add product" : "Edit product", body, actions: [
+    openModal({ title: isNew ? "Add product" : "Edit product", body, actions: [
       { label: "Cancel", onClick: (close) => close() },
       { label: "Save product", primary: true, onClick: (close) => {
         try {
@@ -133,7 +184,6 @@ export function renderProducts(root) {
         } catch (e) { err.textContent = e.message; }
       } },
     ]});
-    modal.close && 0;
   }
 
   function stockForm(p) {
@@ -178,7 +228,7 @@ export function renderProducts(root) {
         } }, "Add")),
         table([
           { label: "Name", render: (x) => x.name },
-          { label: "Products", num: true, render: (x) => db.products.filter((p) => p[key] === x.id).length },
+          { label: "Products", num: true, render: (x) => store.activeProducts().filter((p) => p[key] === x.id).length },
           { label: "", render: (x) => h("button", { class: "btn btn-sm", onclick: async () => {
             const ok = await confirmDialog({ title: `Delete ${title.slice(0, -1).toLowerCase()}?`, message: x.name, confirmText: "Delete", danger: true });
             if (!ok) return;
@@ -206,10 +256,10 @@ export function renderProducts(root) {
   }
 
   function valuation() {
-    const rows = db.products.map((p) => ({ ...p, value: p.stock * p.purchasePrice, retailValue: p.stock * p.retailPrice }));
+    const rows = store.activeProducts().map((p) => ({ ...p, value: p.stock * p.purchasePrice, retailValue: p.stock * p.retailPrice }));
     const total = rows.reduce((a, r) => a + r.value, 0);
     const retail = rows.reduce((a, r) => a + r.retailValue, 0);
-    const box = h("div", {},
+    return h("div", {},
       h("p", {}, `Stock value at cost: `, h("strong", {}, money(total)), " · at retail: ", h("strong", {}, money(retail))),
       table([
         { label: "Product", render: (r) => r.name },
@@ -217,12 +267,11 @@ export function renderProducts(root) {
         { label: "Cost value", num: true, render: (r) => money(r.value) },
         { label: "Retail value", num: true, render: (r) => money(r.retailValue) },
       ], rows, { empty: "No products." }));
-    return box;
   }
 
   function exportCSV() {
     const rows = [["Code", "Barcode", "Name", "Unit", "Cost (Rs.)", "Retail (Rs.)", "Stock", "Min"]];
-    db.products.forEach((p) => rows.push([p.code, p.barcode, p.name, p.unit, p.purchasePrice / 100, p.retailPrice / 100, p.stock, p.minStock]));
+    store.activeProducts().forEach((p) => rows.push([p.code, p.barcode, p.name, p.unit, p.purchasePrice / 100, p.retailPrice / 100, p.stock, p.minStock]));
     downloadCSV("products.csv", rows);
   }
 

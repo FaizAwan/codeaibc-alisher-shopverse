@@ -34,10 +34,10 @@ const defaults = () => ({
     { id: "b3", name: "Unilever" },
   ],
   products: [
-    { id: "p1", code: "GR-001", barcode: "8961001000011", name: "Basmati Rice 5kg", categoryId: "c1", brandId: "b1", unit: "bag", purchasePrice: 152000, retailPrice: 178000, wholesalePrice: 170000, stock: 40, minStock: 10, expiry: "", active: true },
-    { id: "p2", code: "GR-002", barcode: "8961001000028", name: "Sunflower Oil 1L", categoryId: "c1", brandId: "b1", unit: "btl", purchasePrice: 52000, retailPrice: 61000, wholesalePrice: 58000, stock: 6, minStock: 12, expiry: "", active: true },
-    { id: "p3", code: "BV-001", barcode: "8961001000035", name: "Nestle Milk 1L", categoryId: "c2", brandId: "b2", unit: "pcs", purchasePrice: 24000, retailPrice: 27000, wholesalePrice: 26000, stock: 30, minStock: 10, expiry: "", active: true },
-    { id: "p4", code: "PC-001", barcode: "8961001000042", name: "Lifebuoy Soap", categoryId: "c3", brandId: "b3", unit: "pcs", purchasePrice: 9000, retailPrice: 12000, wholesalePrice: 11000, stock: 0, minStock: 8, expiry: "", active: true },
+    { id: "p1", code: "GR-001", barcode: "8961001000011", name: "Basmati Rice 5kg", categoryId: "c1", brandId: "b1", unit: "bag", purchasePrice: 152000, retailPrice: 178000, wholesalePrice: 170000, stock: 40, minStock: 10, expiry: "", active: true, deleted: false },
+    { id: "p2", code: "GR-002", barcode: "8961001000028", name: "Sunflower Oil 1L", categoryId: "c1", brandId: "b1", unit: "btl", purchasePrice: 52000, retailPrice: 61000, wholesalePrice: 58000, stock: 6, minStock: 12, expiry: "", active: true, deleted: false },
+    { id: "p3", code: "BV-001", barcode: "8961001000035", name: "Nestle Milk 1L", categoryId: "c2", brandId: "b2", unit: "pcs", purchasePrice: 24000, retailPrice: 27000, wholesalePrice: 26000, stock: 30, minStock: 10, expiry: "", active: true, deleted: false },
+    { id: "p4", code: "PC-001", barcode: "8961001000042", name: "Lifebuoy Soap", categoryId: "c3", brandId: "b3", unit: "pcs", purchasePrice: 9000, retailPrice: 12000, wholesalePrice: 11000, stock: 0, minStock: 8, expiry: "", active: true, deleted: false },
   ],
   customers: [
     { id: "cu1", name: "Walk-in Customer", phone: "", type: "Retail", openingBalance: 0, creditLimit: 0, active: true },
@@ -121,6 +121,16 @@ function recordMovement(productId, qty, type, reference, user) {
   db.movements.unshift({ id: uid("m"), productId, qty, type, reference, balanceAfter: after, by: user, at: new Date().toISOString() });
 }
 
+// True when a product is referenced by any financial or inventory record.
+// Such products must be soft-deleted so invoices and reports keep working.
+function hasHistory(productId) {
+  return (
+    db.sales.some((s) => s.items.some((i) => i.productId === productId)) ||
+    db.purchases.some((p) => p.items.some((i) => i.productId === productId)) ||
+    db.movements.some((m) => m.productId === productId)
+  );
+}
+
 export const store = {
   init() {
     db = load();
@@ -128,6 +138,8 @@ export const store = {
     // Forward-compatible: add new collections to data saved by earlier versions.
     const d = defaults();
     Object.keys(d).forEach((k) => { if (db[k] === undefined) db[k] = d[k]; });
+    // Products saved before soft deletion existed get the flag.
+    db.products.forEach((p) => { if (p.deleted === undefined) p.deleted = false; });
     persist();
   },
   get() { return db; },
@@ -145,7 +157,7 @@ export const store = {
   },
   deleteCategory(id, user) {
     return transaction((d) => {
-      if (d.products.some((p) => p.categoryId === id)) throw new Error("Category is in use by products");
+      if (d.products.some((p) => p.categoryId === id && !p.deleted)) throw new Error("Category is in use by products");
       d.categories = d.categories.filter((c) => c.id !== id);
       audit("category.delete", id, user);
     });
@@ -159,7 +171,7 @@ export const store = {
   },
   deleteBrand(id, user) {
     return transaction((d) => {
-      if (d.products.some((p) => p.brandId === id)) throw new Error("Brand is in use by products");
+      if (d.products.some((p) => p.brandId === id && !p.deleted)) throw new Error("Brand is in use by products");
       d.brands = d.brands.filter((b) => b.id !== id);
       audit("brand.delete", id, user);
     });
@@ -168,17 +180,17 @@ export const store = {
   // ---------- Products ----------
   saveProduct(data, user) {
     return transaction((d) => {
-      if (d.products.some((x) => x.code === data.code && x.id !== data.id)) throw new Error("Product code already exists");
-      if (data.barcode && d.products.some((x) => x.barcode === data.barcode && x.id !== data.id)) throw new Error("Barcode already used by another product");
+      if (d.products.some((x) => x.code === data.code && x.id !== data.id && !x.deleted)) throw new Error("Product code already exists");
+      if (data.barcode && d.products.some((x) => x.barcode === data.barcode && x.id !== data.id && !x.deleted)) throw new Error("Barcode already used by another product");
       if (data.id) {
         const p = d.products.find((x) => x.id === data.id);
-        if (!p) throw new Error("Product not found");
+        if (!p || p.deleted) throw new Error("Product not found");
         const before = `${p.purchasePrice}/${p.retailPrice}`;
         Object.assign(p, data);
         audit("product.update", `${p.name} price ${before} -> ${p.purchasePrice}/${p.retailPrice}`, user);
         return p;
       }
-      const p = { ...data, id: uid("p"), stock: Number(data.stock) || 0, active: true };
+      const p = { ...data, id: uid("p"), stock: Number(data.stock) || 0, active: true, deleted: false };
       d.products.push(p);
       if (p.stock > 0) d.movements.unshift({ id: uid("m"), productId: p.id, qty: p.stock, type: "opening", reference: "Opening stock", balanceAfter: p.stock, by: user, at: new Date().toISOString() });
       audit("product.create", p.name, user);
@@ -187,9 +199,30 @@ export const store = {
   },
   toggleProduct(id, user) {
     return transaction((d) => {
-      const p = d.products.find((x) => x.id === id);
+      const p = d.products.find((x) => x.id === id && !x.deleted);
+      if (!p) throw new Error("Product not found");
       p.active = !p.active;
       audit("product.toggle", `${p.name} active=${p.active}`, user);
+    });
+  },
+
+  // Returns { mode: "hard" | "soft", reason } so the UI can explain what happened.
+  // Products with history are soft-deleted (hidden, kept for reports).
+  // Products with no history are removed from the database.
+  deleteProduct(id, user) {
+    return transaction((d) => {
+      const p = d.products.find((x) => x.id === id);
+      if (!p || p.deleted) throw new Error("Product not found or already deleted");
+      if (hasHistory(id)) {
+        p.deleted = true;
+        p.active = false;
+        p.deletedAt = new Date().toISOString();
+        audit("product.delete.soft", `${p.name} (${p.code}) has history, archived`, user);
+        return { mode: "soft", name: p.name };
+      }
+      d.products = d.products.filter((x) => x.id !== id);
+      audit("product.delete", `${p.name} (${p.code}) permanently removed`, user);
+      return { mode: "hard", name: p.name };
     });
   },
 
@@ -286,8 +319,8 @@ export const store = {
       const invoiceNo = nextNumber(d.settings.invoicePrefix);
       const date = new Date().toISOString();
       const saleItems = items.map((i) => {
-        const p = d.products.find((x) => x.id === i.productId);
-        if (!p) throw new Error("Product not found");
+        const p = d.products.find((x) => x.id === i.productId && !x.deleted);
+        if (!p) throw new Error("Product not found or deleted");
         return { productId: i.productId, name: p.name, qty: i.qty, unitPrice: i.unitPrice, costAtSale: p.purchasePrice, lineTotal: i.unitPrice * i.qty };
       });
       const sale = {
@@ -345,8 +378,8 @@ export const store = {
       const invoiceNo = nextNumber("PUR");
       const date = new Date().toISOString();
       items.forEach((i) => {
-        const p = d.products.find((x) => x.id === i.productId);
-        if (!p) throw new Error("Product not found");
+        const p = d.products.find((x) => x.id === i.productId && !x.deleted);
+        if (!p) throw new Error("Product not found or deleted");
         p.purchasePrice = i.cost;
         recordMovement(i.productId, i.qty, "purchase", invoiceNo, user);
       });
@@ -404,6 +437,8 @@ export const store = {
   },
 
   // Helpers for pages
+  activeProducts() { return db.products.filter((p) => !p.deleted); },
+  productHasHistory(id) { return hasHistory(id); },
   customerBalance(id) { return ledgerBalance("customer", id); },
   supplierBalance(id) { return -ledgerBalance("supplier", id); },
   ledgerFor(partyType, partyId) {
