@@ -1,9 +1,10 @@
-// Data layer: localStorage-backed "database" with transactional commits.
-// All money is integer paisa. Every money or stock change goes through transaction().
+// Data layer. Products are the source of truth on the server database and this file keeps a
+// read cache for the UI. Other modules still use the local store for POS, sales and khata.
+// All money is integer paisa in the local store. Product prices from the API are rupees.
 import { uid, todayISO } from "./ui.js";
+import { api } from "./api.js";
 
 const KEY = "rsms.v1";
-// Global low-stock rule: 5 PCS or less is low (or the product's own minimum if higher).
 export const LOW_STOCK_THRESHOLD = 5;
 
 const defaults = () => ({
@@ -35,12 +36,7 @@ const defaults = () => ({
     { id: "b2", name: "Nestle" },
     { id: "b3", name: "Unilever" },
   ],
-  products: [
-    { id: "p1", code: "GR-001", barcode: "8961001000011", name: "Basmati Rice 5kg", categoryId: "c1", brandId: "b1", unit: "bag", purchasePrice: 152000, retailPrice: 178000, wholesalePrice: 170000, stock: 40, minStock: 10, expiry: "", active: true, deleted: false },
-    { id: "p2", code: "GR-002", barcode: "8961001000028", name: "Sunflower Oil 1L", categoryId: "c1", brandId: "b1", unit: "btl", purchasePrice: 52000, retailPrice: 61000, wholesalePrice: 58000, stock: 6, minStock: 12, expiry: "", active: true, deleted: false },
-    { id: "p3", code: "BV-001", barcode: "8961001000035", name: "Nestle Milk 1L", categoryId: "c2", brandId: "b2", unit: "pcs", purchasePrice: 24000, retailPrice: 27000, wholesalePrice: 26000, stock: 30, minStock: 10, expiry: "", active: true, deleted: false },
-    { id: "p4", code: "PC-001", barcode: "8961001000042", name: "Lifebuoy Soap", categoryId: "c3", brandId: "b3", unit: "pcs", purchasePrice: 9000, retailPrice: 12000, wholesalePrice: 11000, stock: 0, minStock: 8, expiry: "", active: true, deleted: false },
-  ],
+  products: [],
   customers: [
     { id: "cu1", name: "Walk-in Customer", phone: "", type: "Retail", openingBalance: 0, creditLimit: 0, active: true },
     { id: "cu2", name: "Ahmed Raza", phone: "0321-5550001", type: "Regular", openingBalance: 0, creditLimit: 500000, active: true },
@@ -77,7 +73,6 @@ function persist() {
   localStorage.setItem(KEY, JSON.stringify(db));
 }
 
-// Runs fn against the live data. If fn throws, the snapshot is restored, so nothing is half-saved.
 function transaction(fn) {
   const snapshot = JSON.parse(JSON.stringify(db));
   try {
@@ -101,7 +96,6 @@ function audit(action, detail, user) {
   if (db.auditLog.length > 500) db.auditLog.length = 500;
 }
 
-// Ledger: immutable entries. Balance = sum(debit - credit). Positive = customer owes us.
 function ledgerBalance(partyType, partyId) {
   return db.ledger
     .filter((e) => e.partyType === partyType && e.partyId === partyId)
@@ -112,14 +106,13 @@ function addLedger(entry) {
   db.ledger.push({ id: uid("l"), date: new Date().toISOString(), ...entry });
 }
 
-// Single place where stock changes. Every change writes a movement with the previous and new quantity.
 function recordMovement(productId, qty, type, reference, user, reason = "") {
   const p = db.products.find((x) => x.id === productId && !x.deleted);
   if (!p) throw new Error("Product not found");
   const previous = p.stock;
   const after = previous + qty;
   if (after < 0 && !db.settings.allowNegativeStock) {
-    throw new Error(`Not enough stock for ${p.name} (available ${previous} ${p.unit})`);
+    throw new Error(`Not enough stock for ${p.name} (available ${previous} ${p.unit || "pcs"})`);
   }
   p.stock = after;
   db.movements.unshift({
@@ -128,18 +121,44 @@ function recordMovement(productId, qty, type, reference, user, reason = "") {
   });
 }
 
-// True when a product is referenced by any financial or inventory record.
-// Such products must be soft-deleted so invoices and reports keep working.
-function hasHistory(productId) {
-  return (
-    db.sales.some((s) => s.items.some((i) => i.productId === productId)) ||
-    db.purchases.some((p) => p.items.some((i) => i.productId === productId)) ||
-    db.movements.some((m) => m.productId === productId)
-  );
+// Maps a server product (rupees, field names sku/sellingPrice) to the UI shape (paisa, code/retailPrice).
+function fromServer(p) {
+  return {
+    id: p.id,
+    code: p.sku,
+    sku: p.sku,
+    barcode: p.barcode || "",
+    name: p.name,
+    categoryId: p.categoryId || "",
+    brandId: p.brandId || "",
+    unit: p.unit || "pcs",
+    purchasePrice: Math.round(p.purchasePrice * 100),
+    retailPrice: Math.round(p.sellingPrice * 100),
+    wholesalePrice: Math.round((p.wholesalePrice ?? p.sellingPrice) * 100),
+    stock: p.stock,
+    minStock: p.minStock ?? 5,
+    description: p.description || "",
+    imageUrl: p.imageUrl || "",
+    expiry: p.expiry || "",
+    active: p.active !== false,
+    deleted: !!p.deleted,
+  };
 }
 
-// Stock status used by the Products list, Stock Management page, POS and dashboard.
-// Returns "out" (0 PCS), "low" (at or under 5 PCS or the product's minimum), or "in".
+// Converts UI product data (paisa) into the server payload (rupees).
+function toServer(data) {
+  return {
+    name: data.name,
+    sku: data.code,
+    categoryId: data.categoryId,
+    description: data.description || "",
+    imageUrl: data.imageUrl || "",
+    purchasePrice: data.purchasePrice / 100,
+    sellingPrice: data.retailPrice / 100,
+    stock: data.stock,
+  };
+}
+
 export function stockStatus(p) {
   if (p.stock <= 0) return "out";
   if (p.stock <= Math.max(LOW_STOCK_THRESHOLD, p.minStock || 0)) return "low";
@@ -150,19 +169,27 @@ export const store = {
   init() {
     db = load();
     if (!db.settings) db = defaults();
-    // Forward-compatible: add new collections to data saved by earlier versions.
     const d = defaults();
     Object.keys(d).forEach((k) => { if (db[k] === undefined) db[k] = d[k]; });
-    // Products saved before soft deletion existed get the flag.
-    db.products.forEach((p) => { if (p.deleted === undefined) p.deleted = false; });
     persist();
   },
+
+  // Loads all products of the signed-in shop from the database. Call after login and on page load.
+  async loadProducts() {
+    const { products } = await api("/products");
+    db.products = products.map(fromServer);
+    const { categories } = await api("/categories");
+    db.categories = categories.map((c) => ({ id: c.id, name: c.name }));
+    persist();
+    return db.products;
+  },
+
   get() { return db; },
   reset() { db = defaults(); persist(); },
   getSettings() { return db.settings; },
   saveSettings(s) { transaction((d) => { d.settings = { ...d.settings, ...s }; }); },
 
-  // ---------- Categories & brands ----------
+  // ---------- Categories & brands (local) ----------
   saveCategory(data, user) {
     return transaction((d) => {
       if (data.id) Object.assign(d.categories.find((c) => c.id === data.id), data);
@@ -192,26 +219,34 @@ export const store = {
     });
   },
 
-  // ---------- Products ----------
-  saveProduct(data, user) {
-    return transaction((d) => {
-      if (d.products.some((x) => x.code === data.code && x.id !== data.id && !x.deleted)) throw new Error("Product code already exists");
-      if (data.barcode && d.products.some((x) => x.barcode === data.barcode && x.id !== data.id && !x.deleted)) throw new Error("Barcode already used by another product");
-      if (data.id) {
-        const p = d.products.find((x) => x.id === data.id);
-        if (!p || p.deleted) throw new Error("Product not found");
-        const before = `${p.purchasePrice}/${p.retailPrice}`;
-        Object.assign(p, data);
-        audit("product.update", `${p.name} price ${before} -> ${p.purchasePrice}/${p.retailPrice}`, user);
-        return p;
-      }
-      const p = { ...data, id: uid("p"), stock: Number(data.stock) || 0, active: true, deleted: false };
-      d.products.push(p);
-      if (p.stock > 0) d.movements.unshift({ id: uid("m"), productId: p.id, qty: p.stock, type: "opening", reference: "Opening stock", reason: "Opening stock", previousStock: 0, balanceAfter: p.stock, by: user, at: new Date().toISOString() });
-      audit("product.create", p.name, user);
-      return p;
-    });
+  // ---------- Products (server-backed) ----------
+  // Create: the product is only added to the cache after the server confirms the database save.
+  async saveProduct(data) {
+    if (data.id) return this.updateProduct(data);
+    const { product } = await api("/products", { method: "POST", body: toServer(data) });
+    const ui = fromServer(product);
+    db.products.push(ui);
+    persist();
+    return ui;
   },
+
+  // Edit by unique ID. Updates the existing record, never creates a duplicate.
+  async updateProduct(data) {
+    const { product, message } = await api(`/products/${encodeURIComponent(data.id)}`, { method: "PUT", body: toServer(data) });
+    const ui = fromServer(product);
+    db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
+    persist();
+    return { product: ui, message };
+  },
+
+  async deleteProduct(id) {
+    await api(`/products/${encodeURIComponent(id)}`, { method: "DELETE" });
+    db.products = db.products.filter((p) => p.id !== id);
+    persist();
+    return { mode: "soft" };
+  },
+
+  // Toggle active flag locally (kept for the existing UI).
   toggleProduct(id, user) {
     return transaction((d) => {
       const p = d.products.find((x) => x.id === id && !x.deleted);
@@ -221,28 +256,7 @@ export const store = {
     });
   },
 
-  // Returns { mode: "hard" | "soft", name } so the UI can explain what happened.
-  // Products with history are soft-deleted (hidden, kept for reports).
-  // Products with no history are removed from the database.
-  deleteProduct(id, user) {
-    return transaction((d) => {
-      const p = d.products.find((x) => x.id === id);
-      if (!p || p.deleted) throw new Error("Product not found or already deleted");
-      if (hasHistory(id)) {
-        p.deleted = true;
-        p.active = false;
-        p.deletedAt = new Date().toISOString();
-        audit("product.delete.soft", `${p.name} (${p.code}) has history, archived`, user);
-        return { mode: "soft", name: p.name };
-      }
-      d.products = d.products.filter((x) => x.id !== id);
-      audit("product.delete", `${p.name} (${p.code}) permanently removed`, user);
-      return { mode: "hard", name: p.name };
-    });
-  },
-
-  // Relative change: qty > 0 adds, qty < 0 removes. Blocked if it would make stock negative.
-  // type: adjustment_in | adjustment_out | damaged | expired | return | opening ...
+  // Relative stock change for local sales and adjustments.
   adjustStock(productId, qty, type, reason, user) {
     return transaction((d) => {
       if (!qty) throw new Error("Quantity cannot be zero");
@@ -254,7 +268,6 @@ export const store = {
     });
   },
 
-  // Absolute change: sets the exact PCS count. Records the difference as a movement.
   setStockExact(productId, newQty, reason, user) {
     return transaction((d) => {
       const target = Math.round(Number(newQty));
@@ -270,7 +283,6 @@ export const store = {
     });
   },
 
-  // Customer returns goods: increases stock and reverses the Udhaar of the invoice if given.
   returnStock(productId, qty, reason, user, invoiceNo = "") {
     return transaction((d) => {
       if (qty <= 0) throw new Error("Return quantity must be greater than zero");
@@ -311,7 +323,6 @@ export const store = {
     });
   },
 
-  // ---------- Users ----------
   saveUser(data, user) {
     return transaction((d) => {
       if (d.users.some((u) => u.email.toLowerCase() === data.email.toLowerCase() && u.id !== data.id)) throw new Error("Email already in use");
@@ -327,7 +338,6 @@ export const store = {
     });
   },
 
-  // ---------- POS: holds ----------
   holdSale(cart, customerId, user) {
     return transaction((d) => {
       const id = uid("h");
@@ -340,9 +350,6 @@ export const store = {
     return transaction((d) => { d.holds = d.holds.filter((h) => h.id !== id); });
   },
 
-  // ---------- POS: complete a sale ----------
-  // items: [{productId, qty, unitPrice (paisa)}]; payments: [{method, amount (paisa)}]
-  // Stock is deducted for every item in the same transaction. Overselling throws and nothing is saved.
   completeSale({ customerId, items, discount = 0, payments = [], user, approvedOverLimit = false }) {
     return transaction((d) => {
       if (!items.length) throw new Error("Cart is empty");
@@ -363,7 +370,6 @@ export const store = {
         }
       }
 
-      // Validate stock for all lines first (combined quantity per product) before changing anything.
       const needed = {};
       items.forEach((i) => { needed[i.productId] = (needed[i.productId] || 0) + i.qty; });
       Object.entries(needed).forEach(([pid, qty]) => {
@@ -400,7 +406,6 @@ export const store = {
     });
   },
 
-  // Customer payment: reduces receivables. Never recorded as revenue.
   receiveCustomerPayment({ customerId, amount, method, notes = "", user }) {
     return transaction((d) => {
       const outstanding = ledgerBalance("customer", customerId);
@@ -414,7 +419,6 @@ export const store = {
     });
   },
 
-  // Manual Udhaar: debit or credit adjustment with a reason
   adjustCustomerBalance({ customerId, amount, direction, reason, user }) {
     return transaction((d) => {
       if (!reason) throw new Error("Reason is required");
@@ -424,7 +428,6 @@ export const store = {
     });
   },
 
-  // Credit purchase: payables increase; inventory at cost.
   createPurchase({ supplierId, items, paid = 0, discount = 0, shipping = 0, user }) {
     return transaction((d) => {
       if (!items.length) throw new Error("Add at least one item");
@@ -478,7 +481,6 @@ export const store = {
     });
   },
 
-  // Reversal: never edits history. Adds the opposite stock and ledger records.
   voidSale(saleId, reason, user) {
     return transaction((d) => {
       if (!reason) throw new Error("A reason is required to void a sale");
@@ -494,9 +496,8 @@ export const store = {
     });
   },
 
-  // Helpers for pages
   activeProducts() { return db.products.filter((p) => !p.deleted); },
-  productHasHistory(id) { return hasHistory(id); },
+  productHasHistory() { return false; },
   customerBalance(id) { return ledgerBalance("customer", id); },
   supplierBalance(id) { return -ledgerBalance("supplier", id); },
   ledgerFor(partyType, partyId) {
