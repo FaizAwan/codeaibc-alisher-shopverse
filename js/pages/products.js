@@ -1,11 +1,11 @@
-// Products & stock: catalogue with Add, Edit (pencil), Stock, Deactivate and Delete.
-// Every save or delete waits for the server. The UI only reports success after the database confirms it.
+// Products & stock: catalogue with Add, Edit (pencil), Stock, Deactivate/Activate and Delete.
+// Every save, edit, delete and status change waits for the server. Success is shown only after the database confirms.
 import { store } from "../store.js";
-import { h, money, toPaisa, pageHead, table, pager, badge, openModal, toast, confirmDialog, field, input, select, fmtDate, fmtDateTime, downloadCSV, refreshIcons } from "../ui.js";
+import { h, money, toPaisa, pageHead, table, pager, badge, openModal, toast, confirmDialog, field, input, select, fmtDateTime, downloadCSV, refreshIcons } from "../ui.js";
 import { auth } from "../auth.js";
 
 const PAGE = 10;
-// Product IDs with a request in flight. Prevents double submits.
+// Product IDs with a request in flight. Prevents double submits on the same product.
 const busy = new Set();
 
 export function renderProducts(root) {
@@ -60,10 +60,7 @@ export function renderProducts(root) {
           canEdit ? h("button", { class: "btn btn-sm", "aria-label": `Edit ${p.name}`, title: "Edit product", onclick: () => productForm(p) },
             h("i", { "data-lucide": "pencil" }), " Edit") : null,
           canEdit ? h("button", { class: "btn btn-sm", onclick: () => stockForm(p) }, "Stock") : null,
-          canEdit ? h("button", { class: "btn btn-sm", onclick: async () => {
-            const ok = await confirmDialog({ title: p.active ? "Deactivate product?" : "Activate product?", message: p.name, confirmText: "Confirm", danger: p.active });
-            if (ok) { store.toggleProduct(p.id, user.name); toast("Product updated", "success"); paint(); }
-          } }, p.active ? "Deactivate" : "Activate") : null,
+          canEdit ? statusButton(p) : null,
           canDelete ? deleteButton(p) : null) },
       ];
       return { filtered, pageRows, cols };
@@ -92,6 +89,36 @@ export function renderProducts(root) {
     redraw();
     wrap.append(toolbar, tableHolder, pagerHolder);
     return wrap;
+  }
+
+  // Activate / Deactivate. Waits for the server, then refreshes the list. Shows a loading state while saving.
+  function statusButton(p) {
+    const btn = h("button", { class: "btn btn-sm", "aria-label": `${p.active ? "Deactivate" : "Activate"} ${p.name}` }, p.active ? "Deactivate" : "Activate");
+    btn.addEventListener("click", async () => {
+      if (busy.has(p.id)) return;
+      const ok = await confirmDialog({
+        title: p.active ? "Deactivate product?" : "Activate product?",
+        message: p.name,
+        confirmText: "Confirm",
+        danger: p.active,
+      });
+      if (!ok) return;
+      busy.add(p.id);
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      try {
+        await store.toggleProduct(p.id);
+        toast(p.active ? "Product deactivated." : "Product activated.", "success");
+        paint();
+      } catch (err) {
+        toast(`Could not update status: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+      } finally {
+        busy.delete(p.id);
+      }
+    });
+    return btn;
   }
 
   // Delete with confirmation. Only reports success after the server confirms the delete.
@@ -134,7 +161,7 @@ export function renderProducts(root) {
     }
   }
 
-  // Add (p = null) or Edit (p = existing product). Edit uses p.id so it updates the same record.
+  // Add (p = null) or Edit (p = existing product). Edit always uses p.id, so it updates the same record.
   function productForm(p) {
     const isNew = !p;
     const v = p || { code: "", barcode: "", name: "", categoryId: db.categories[0]?.id, brandId: db.brands[0]?.id, unit: "pcs", purchasePrice: 0, retailPrice: 0, wholesalePrice: 0, stock: 0, minStock: 5, expiry: "", description: "", imageUrl: "" };
@@ -154,9 +181,9 @@ export function renderProducts(root) {
       description: h("textarea", { id: "pf-desc", rows: "2" }, v.description || ""),
       imageUrl: input({ id: "pf-image", type: "url", placeholder: "https://…/photo.jpg", value: v.imageUrl || "" }),
     };
-    f.categoryId.value = v.categoryId; f.brandId.value = v.brandId;
+    f.categoryId.value = v.categoryId;
+    f.brandId.value = v.brandId;
     const err = h("p", { class: "form-error", role: "alert" });
-    const saveBtn = h("button", { class: "btn btn-primary", type: "button" }, "Save changes");
     const body = h("div", { class: "form-grid" },
       field("Product code / SKU", f.code), field("Barcode", f.barcode), field("Name", f.name),
       field("Category", f.categoryId), field("Brand", f.brandId), field("Unit", f.unit),
@@ -165,7 +192,7 @@ export function renderProducts(root) {
       field("Minimum stock", f.minStock), field("Expiry date", f.expiry),
       field("Description", f.description), field("Product image URL", f.imageUrl), err);
 
-    const modal = openModal({
+    openModal({
       title: isNew ? "Add product" : `Edit product: ${p.name}`,
       body,
       actions: [
@@ -189,7 +216,7 @@ export function renderProducts(root) {
             description: f.description.value.trim(),
             imageUrl: f.imageUrl.value.trim(),
           };
-          // Client-side validation first, the server validates again.
+          // Client-side validation first; the server validates again.
           if (!data.name) return (err.textContent = "Product name cannot be empty");
           if (!data.code) return (err.textContent = "Product code / SKU is required");
           if (!Number.isFinite(Number(f.purchasePrice.value)) || Number(f.purchasePrice.value) < 0) return (err.textContent = "Purchase price must be a valid number");
@@ -197,7 +224,6 @@ export function renderProducts(root) {
           if (!Number.isInteger(data.stock) || data.stock < 0) return (err.textContent = "Stock quantity must be a whole number, 0 or more");
           if (data.id && busy.has(data.id)) return;
           if (data.id) busy.add(data.id);
-          saveBtn.disabled = true;
           try {
             if (isNew) {
               await store.saveProduct(data);
@@ -209,15 +235,11 @@ export function renderProducts(root) {
             close();
             paint();
           } catch (e) {
-            // Keep the modal open so the user can fix the value or retry.
-            err.textContent = e.message;
-            if (e.errors) {
-              Object.entries(e.errors).forEach(([k, msg]) => { if (k === "sku") err.textContent = msg; });
-            }
+            // Keep the modal open so the user can fix the value or retry. Nothing is shown as saved.
+            err.textContent = e.errors?.sku || e.message;
             toast("Save failed. Your changes were not stored.", "error");
           } finally {
             if (data.id) busy.delete(data.id);
-            saveBtn.disabled = false;
           }
         } },
       ],
@@ -241,11 +263,10 @@ export function renderProducts(root) {
       { label: "Cancel", onClick: (c) => c() },
       { label: "Save", primary: true, onClick: (close) => {
         try {
-          let q = Number(qty.value);
-          if (!q) throw new Error("Enter a quantity");
+          const q0 = Number(qty.value);
+          if (!q0) throw new Error("Enter a quantity");
           const t = type.value;
-          if (["adjustment_out", "damaged", "expired"].includes(t)) q = -Math.abs(q);
-          else q = Math.abs(q);
+          const q = ["adjustment_out", "damaged", "expired"].includes(t) ? -Math.abs(q0) : Math.abs(q0);
           store.adjustStock(p.id, q, t, reason.value.trim() || t, user.name);
           close(); toast("Stock updated", "success"); paint();
         } catch (e) { err.textContent = e.message; }
