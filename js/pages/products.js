@@ -1,11 +1,12 @@
-// Products & stock: catalogue, categories, brands, stock adjustments, movement history, delete.
+// Products & stock: catalogue with Add, Edit (pencil), Stock, Deactivate and Delete.
+// Every save or delete waits for the server. The UI only reports success after the database confirms it.
 import { store } from "../store.js";
 import { h, money, toPaisa, pageHead, table, pager, badge, openModal, toast, confirmDialog, field, input, select, fmtDate, fmtDateTime, downloadCSV, refreshIcons } from "../ui.js";
 import { auth } from "../auth.js";
 
 const PAGE = 10;
-// Product IDs with a delete request in flight. Prevents double submits.
-const deleting = new Set();
+// Product IDs with a request in flight. Prevents double submits.
+const busy = new Set();
 
 export function renderProducts(root) {
   const user = auth.current();
@@ -56,13 +57,14 @@ export function renderProducts(root) {
         { label: "Stock", num: true, render: (p) => `${p.stock} ${p.unit}` },
         { label: "Status", render: (p) => p.stock <= 0 ? badge("Out", "danger") : p.stock <= p.minStock ? badge("Low", "warning") : badge("OK", "success") },
         { label: "Actions", render: (p) => h("div", { class: "toolbar", style: "margin:0" },
-          canEdit ? h("button", { class: "btn btn-sm", onclick: () => productForm(p) }, "Edit") : null,
+          canEdit ? h("button", { class: "btn btn-sm", "aria-label": `Edit ${p.name}`, title: "Edit product", onclick: () => productForm(p) },
+            h("i", { "data-lucide": "pencil" }), " Edit") : null,
           canEdit ? h("button", { class: "btn btn-sm", onclick: () => stockForm(p) }, "Stock") : null,
           canEdit ? h("button", { class: "btn btn-sm", onclick: async () => {
             const ok = await confirmDialog({ title: p.active ? "Deactivate product?" : "Activate product?", message: p.name, confirmText: "Confirm", danger: p.active });
             if (ok) { store.toggleProduct(p.id, user.name); toast("Product updated", "success"); paint(); }
           } }, p.active ? "Deactivate" : "Activate") : null,
-          canDelete ? deleteButton(p, () => paint()) : null) },
+          canDelete ? deleteButton(p) : null) },
       ];
       return { filtered, pageRows, cols };
     };
@@ -92,19 +94,19 @@ export function renderProducts(root) {
     return wrap;
   }
 
-  // Delete button with confirmation, loading state, and double-click protection.
-  function deleteButton(p, onDone) {
+  // Delete with confirmation. Only reports success after the server confirms the delete.
+  function deleteButton(p) {
     const btn = h("button", {
       class: "btn btn-sm btn-danger",
       "aria-label": `Delete ${p.name}`,
       title: "Delete product",
-      onclick: () => confirmDelete(p, btn, onDone),
+      onclick: () => confirmDelete(p, btn),
     }, h("i", { "data-lucide": "trash-2" }), " Delete");
     return btn;
   }
 
-  async function confirmDelete(p, btn, onDone) {
-    if (deleting.has(p.id)) return; // already in flight
+  async function confirmDelete(p, btn) {
+    if (busy.has(p.id)) return;
     const ok = await confirmDialog({
       title: "Delete product?",
       message: "Are you sure you want to delete this product? This action cannot be undone.",
@@ -112,20 +114,14 @@ export function renderProducts(root) {
       danger: true,
     });
     if (!ok) return;
-    deleting.add(p.id);
+    busy.add(p.id);
     btn.disabled = true;
     btn.classList.add("is-loading");
     btn.textContent = "Deleting…";
     try {
-      // "API" call: the store deletes exactly this product ID inside a transaction.
-      const result = store.deleteProduct(p.id, user.name);
-      toast(
-        result.mode === "soft"
-          ? "Product deleted successfully. Its sales history was kept, so it has been archived."
-          : "Product deleted successfully.",
-        "success"
-      );
-      onDone();
+      await store.deleteProduct(p.id);
+      toast("Product deleted successfully.", "success");
+      paint();
     } catch (err) {
       toast(`Could not delete product: ${err.message}`, "error");
       btn.disabled = false;
@@ -134,13 +130,14 @@ export function renderProducts(root) {
       btn.append(h("i", { "data-lucide": "trash-2" }), " Delete");
       refreshIcons();
     } finally {
-      deleting.delete(p.id);
+      busy.delete(p.id);
     }
   }
 
+  // Add (p = null) or Edit (p = existing product). Edit uses p.id so it updates the same record.
   function productForm(p) {
     const isNew = !p;
-    const v = p || { code: "", barcode: "", name: "", categoryId: db.categories[0]?.id, brandId: db.brands[0]?.id, unit: "pcs", purchasePrice: 0, retailPrice: 0, wholesalePrice: 0, stock: 0, minStock: 5, expiry: "" };
+    const v = p || { code: "", barcode: "", name: "", categoryId: db.categories[0]?.id, brandId: db.brands[0]?.id, unit: "pcs", purchasePrice: 0, retailPrice: 0, wholesalePrice: 0, stock: 0, minStock: 5, expiry: "", description: "", imageUrl: "" };
     const f = {
       code: input({ id: "pf-code", value: v.code, required: true }),
       barcode: input({ id: "pf-barcode", value: v.barcode || "", placeholder: "Scan or type barcode", autocomplete: "off" }),
@@ -151,43 +148,84 @@ export function renderProducts(root) {
       purchasePrice: input({ id: "pf-cost", type: "number", step: "0.01", min: "0", value: v.purchasePrice / 100 }),
       retailPrice: input({ id: "pf-retail", type: "number", step: "0.01", min: "0", value: v.retailPrice / 100 }),
       wholesalePrice: input({ id: "pf-wholesale", type: "number", step: "0.01", min: "0", value: v.wholesalePrice / 100 }),
-      stock: input({ id: "pf-stock", type: "number", min: "0", value: v.stock, disabled: !isNew }),
+      stock: input({ id: "pf-stock", type: "number", min: "0", step: "1", value: v.stock }),
       minStock: input({ id: "pf-min", type: "number", min: "0", value: v.minStock }),
       expiry: input({ id: "pf-expiry", type: "date", value: v.expiry || "" }),
+      description: h("textarea", { id: "pf-desc", rows: "2" }, v.description || ""),
+      imageUrl: input({ id: "pf-image", type: "url", placeholder: "https://…/photo.jpg", value: v.imageUrl || "" }),
     };
     f.categoryId.value = v.categoryId; f.brandId.value = v.brandId;
     const err = h("p", { class: "form-error", role: "alert" });
+    const saveBtn = h("button", { class: "btn btn-primary", type: "button" }, "Save changes");
     const body = h("div", { class: "form-grid" },
-      field("Product code", f.code), field("Barcode", f.barcode), field("Name", f.name),
+      field("Product code / SKU", f.code), field("Barcode", f.barcode), field("Name", f.name),
       field("Category", f.categoryId), field("Brand", f.brandId), field("Unit", f.unit),
-      field("Purchase price (Rs.)", f.purchasePrice), field("Retail price (Rs.)", f.retailPrice),
-      field("Wholesale price (Rs.)", f.wholesalePrice), field(isNew ? "Opening stock" : "Stock (use Stock button)", f.stock),
-      field("Minimum stock", f.minStock), field("Expiry date", f.expiry), err);
-    openModal({ title: isNew ? "Add product" : "Edit product", body, actions: [
-      { label: "Cancel", onClick: (close) => close() },
-      { label: "Save product", primary: true, onClick: (close) => {
-        try {
+      field("Purchase price (Rs.)", f.purchasePrice), field("Selling price (Rs.)", f.retailPrice),
+      field("Wholesale price (Rs.)", f.wholesalePrice), field(isNew ? "Opening stock" : "Stock quantity", f.stock),
+      field("Minimum stock", f.minStock), field("Expiry date", f.expiry),
+      field("Description", f.description), field("Product image URL", f.imageUrl), err);
+
+    const modal = openModal({
+      title: isNew ? "Add product" : `Edit product: ${p.name}`,
+      body,
+      actions: [
+        { label: "Cancel", onClick: (close) => close() },
+        { label: isNew ? "Save product" : "Save changes", primary: true, onClick: async (close) => {
+          err.textContent = "";
           const data = {
-            id: p?.id, code: f.code.value.trim(), barcode: f.barcode.value.trim(), name: f.name.value.trim(),
-            categoryId: f.categoryId.value, brandId: f.brandId.value, unit: f.unit.value.trim() || "pcs",
-            purchasePrice: toPaisa(f.purchasePrice.value), retailPrice: toPaisa(f.retailPrice.value),
-            wholesalePrice: toPaisa(f.wholesalePrice.value), minStock: Number(f.minStock.value) || 0,
+            id: p?.id,
+            code: f.code.value.trim(),
+            barcode: f.barcode.value.trim(),
+            name: f.name.value.trim(),
+            categoryId: f.categoryId.value,
+            brandId: f.brandId.value,
+            unit: f.unit.value.trim() || "pcs",
+            purchasePrice: toPaisa(f.purchasePrice.value),
+            retailPrice: toPaisa(f.retailPrice.value),
+            wholesalePrice: toPaisa(f.wholesalePrice.value),
+            stock: Number(f.stock.value),
+            minStock: Number(f.minStock.value) || 0,
             expiry: f.expiry.value,
+            description: f.description.value.trim(),
+            imageUrl: f.imageUrl.value.trim(),
           };
-          if (!data.code || !data.name) throw new Error("Code and name are required");
-          if (data.retailPrice < data.purchasePrice) {
-            if (!confirm("Retail price is below cost. Save anyway?")) return;
+          // Client-side validation first, the server validates again.
+          if (!data.name) return (err.textContent = "Product name cannot be empty");
+          if (!data.code) return (err.textContent = "Product code / SKU is required");
+          if (!Number.isFinite(Number(f.purchasePrice.value)) || Number(f.purchasePrice.value) < 0) return (err.textContent = "Purchase price must be a valid number");
+          if (!Number.isFinite(Number(f.retailPrice.value)) || Number(f.retailPrice.value) < 0) return (err.textContent = "Selling price must be a valid number");
+          if (!Number.isInteger(data.stock) || data.stock < 0) return (err.textContent = "Stock quantity must be a whole number, 0 or more");
+          if (data.id && busy.has(data.id)) return;
+          if (data.id) busy.add(data.id);
+          saveBtn.disabled = true;
+          try {
+            if (isNew) {
+              await store.saveProduct(data);
+              toast("Product added successfully.", "success");
+            } else {
+              await store.updateProduct(data);
+              toast("Product updated successfully.", "success");
+            }
+            close();
+            paint();
+          } catch (e) {
+            // Keep the modal open so the user can fix the value or retry.
+            err.textContent = e.message;
+            if (e.errors) {
+              Object.entries(e.errors).forEach(([k, msg]) => { if (k === "sku") err.textContent = msg; });
+            }
+            toast("Save failed. Your changes were not stored.", "error");
+          } finally {
+            if (data.id) busy.delete(data.id);
+            saveBtn.disabled = false;
           }
-          if (isNew) data.stock = Number(f.stock.value) || 0;
-          store.saveProduct(data, user.name);
-          close(); toast("Product saved", "success"); paint();
-        } catch (e) { err.textContent = e.message; }
-      } },
-    ]});
+        } },
+      ],
+    });
   }
 
   function stockForm(p) {
-    const qty = input({ type: "number", id: "sf-qty", placeholder: "Use negative to reduce", step: "1" });
+    const qty = input({ type: "number", id: "sf-qty", placeholder: "Quantity", step: "1" });
     const type = select([
       { value: "adjustment_in", label: "Stock in (receive)" },
       { value: "adjustment_out", label: "Stock out (correction)" },

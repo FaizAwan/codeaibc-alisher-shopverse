@@ -1,4 +1,4 @@
-// Entry point: boots the app, handles auth state, router, theme and layout.
+// Entry point: boots the app, restores the session from the server, loads products, then renders.
 import { store } from "./store.js";
 import { auth } from "./auth.js";
 import { h, toast, icons, refreshIcons, money } from "./ui.js";
@@ -35,7 +35,7 @@ function buildNav() {
   document.getElementById("store-name").textContent = store.getSettings().storeName;
   document.getElementById("user-name").textContent = user.name;
   document.getElementById("user-role").textContent = user.role;
-  document.getElementById("user-initials").textContent = user.name.split(" ").map(s => s[0]).join("").slice(0, 2).toUpperCase();
+  document.getElementById("user-initials").textContent = user.name.split(" ").map((s) => s[0]).join("").slice(0, 2).toUpperCase();
 }
 
 function currentRouteId() {
@@ -78,16 +78,26 @@ export function render() {
 function showLogin() {
   document.getElementById("app-view").hidden = true;
   document.getElementById("login-view").hidden = false;
-  renderLogin(document.getElementById("login-view"), () => {
+  renderLogin(document.getElementById("login-view"), async () => {
+    await loadShopData();
     if (!location.hash) location.hash = "#/dashboard";
     render();
   });
   refreshIcons();
 }
 
+// Fetches the signed-in shop's products from the database. Failure is shown, never hidden.
+async function loadShopData() {
+  try {
+    await store.loadProducts();
+  } catch (err) {
+    toast(`Could not load products: ${err.message}`, "error");
+  }
+}
+
 function bindShell() {
-  document.getElementById("logout-btn").addEventListener("click", () => {
-    auth.logout();
+  document.getElementById("logout-btn").addEventListener("click", async () => {
+    await auth.logout();
     toast("Signed out");
     showLogin();
   });
@@ -103,7 +113,6 @@ function bindShell() {
     menuBtn.setAttribute("aria-expanded", String(open));
   });
   window.addEventListener("hashchange", render);
-  // Global shortcut: Ctrl/Cmd+K jumps to POS search
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && auth.current()) {
       e.preventDefault();
@@ -112,13 +121,19 @@ function bindShell() {
   });
 }
 
-function boot() {
+async function boot() {
   store.init();
   applyTheme();
   bindShell();
-  if (!auth.current()) showLogin();
-  else render();
-  if (!location.hash) location.hash = auth.current() ? "#/dashboard" : "";
+  // Restore the server session. If the token is still valid, reload products from the database.
+  const user = await auth.restore();
+  if (user) {
+    await loadShopData();
+    render();
+  } else {
+    showLogin();
+  }
+  if (!location.hash) location.hash = user ? "#/dashboard" : "";
 }
 
 // Lucide and Chart.js load with defer; wait for them before first render.
