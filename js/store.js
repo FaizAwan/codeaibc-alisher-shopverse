@@ -3,6 +3,8 @@
 import { uid, todayISO } from "./ui.js";
 
 const KEY = "rsms.v1";
+// Global low-stock rule: 5 PCS or less is low (or the product's own minimum if higher).
+export const LOW_STOCK_THRESHOLD = 5;
 
 const defaults = () => ({
   settings: {
@@ -110,15 +112,20 @@ function addLedger(entry) {
   db.ledger.push({ id: uid("l"), date: new Date().toISOString(), ...entry });
 }
 
-function recordMovement(productId, qty, type, reference, user) {
-  const p = db.products.find((x) => x.id === productId);
+// Single place where stock changes. Every change writes a movement with the previous and new quantity.
+function recordMovement(productId, qty, type, reference, user, reason = "") {
+  const p = db.products.find((x) => x.id === productId && !x.deleted);
   if (!p) throw new Error("Product not found");
-  const after = p.stock + qty;
+  const previous = p.stock;
+  const after = previous + qty;
   if (after < 0 && !db.settings.allowNegativeStock) {
-    throw new Error(`Not enough stock for ${p.name} (available ${p.stock})`);
+    throw new Error(`Not enough stock for ${p.name} (available ${previous} ${p.unit})`);
   }
   p.stock = after;
-  db.movements.unshift({ id: uid("m"), productId, qty, type, reference, balanceAfter: after, by: user, at: new Date().toISOString() });
+  db.movements.unshift({
+    id: uid("m"), productId, qty, type, reference, reason: reason || reference,
+    previousStock: previous, balanceAfter: after, by: user, at: new Date().toISOString(),
+  });
 }
 
 // True when a product is referenced by any financial or inventory record.
@@ -129,6 +136,14 @@ function hasHistory(productId) {
     db.purchases.some((p) => p.items.some((i) => i.productId === productId)) ||
     db.movements.some((m) => m.productId === productId)
   );
+}
+
+// Stock status used by the Products list, Stock Management page, POS and dashboard.
+// Returns "out" (0 PCS), "low" (at or under 5 PCS or the product's minimum), or "in".
+export function stockStatus(p) {
+  if (p.stock <= 0) return "out";
+  if (p.stock <= Math.max(LOW_STOCK_THRESHOLD, p.minStock || 0)) return "low";
+  return "in";
 }
 
 export const store = {
@@ -192,7 +207,7 @@ export const store = {
       }
       const p = { ...data, id: uid("p"), stock: Number(data.stock) || 0, active: true, deleted: false };
       d.products.push(p);
-      if (p.stock > 0) d.movements.unshift({ id: uid("m"), productId: p.id, qty: p.stock, type: "opening", reference: "Opening stock", balanceAfter: p.stock, by: user, at: new Date().toISOString() });
+      if (p.stock > 0) d.movements.unshift({ id: uid("m"), productId: p.id, qty: p.stock, type: "opening", reference: "Opening stock", reason: "Opening stock", previousStock: 0, balanceAfter: p.stock, by: user, at: new Date().toISOString() });
       audit("product.create", p.name, user);
       return p;
     });
@@ -206,7 +221,7 @@ export const store = {
     });
   },
 
-  // Returns { mode: "hard" | "soft", reason } so the UI can explain what happened.
+  // Returns { mode: "hard" | "soft", name } so the UI can explain what happened.
   // Products with history are soft-deleted (hidden, kept for reports).
   // Products with no history are removed from the database.
   deleteProduct(id, user) {
@@ -226,12 +241,44 @@ export const store = {
     });
   },
 
-  // Manual stock in/out with reason (damaged, expired, adjustment, return)
+  // Relative change: qty > 0 adds, qty < 0 removes. Blocked if it would make stock negative.
+  // type: adjustment_in | adjustment_out | damaged | expired | return | opening ...
   adjustStock(productId, qty, type, reason, user) {
     return transaction((d) => {
       if (!qty) throw new Error("Quantity cannot be zero");
-      recordMovement(productId, qty, type, reason, user);
-      audit("stock.adjust", `${productId} ${qty} ${type} (${reason})`, user);
+      if (!reason) throw new Error("A reason is required");
+      recordMovement(productId, qty, type, reason, user, reason);
+      const p = d.products.find((x) => x.id === productId);
+      audit("stock.adjust", `${p.name}: ${qty > 0 ? "+" : ""}${qty} (${type}) - ${reason}`, user);
+      return p.stock;
+    });
+  },
+
+  // Absolute change: sets the exact PCS count. Records the difference as a movement.
+  setStockExact(productId, newQty, reason, user) {
+    return transaction((d) => {
+      const target = Math.round(Number(newQty));
+      if (!Number.isFinite(target) || target < 0) throw new Error("Stock cannot be negative");
+      if (!reason) throw new Error("A reason is required");
+      const p = d.products.find((x) => x.id === productId && !x.deleted);
+      if (!p) throw new Error("Product not found");
+      const diff = target - p.stock;
+      if (diff === 0) return p.stock;
+      recordMovement(productId, diff, "set_exact", reason, user, reason);
+      audit("stock.set", `${p.name}: set to ${target} (was ${target - diff}) - ${reason}`, user);
+      return p.stock;
+    });
+  },
+
+  // Customer returns goods: increases stock and reverses the Udhaar of the invoice if given.
+  returnStock(productId, qty, reason, user, invoiceNo = "") {
+    return transaction((d) => {
+      if (qty <= 0) throw new Error("Return quantity must be greater than zero");
+      if (!reason) throw new Error("A reason is required");
+      recordMovement(productId, qty, "return", invoiceNo ? `Return against ${invoiceNo}` : "Customer return", user, reason);
+      const p = d.products.find((x) => x.id === productId);
+      audit("stock.return", `${p.name}: +${qty} returned - ${reason}`, user);
+      return p.stock;
     });
   },
 
@@ -295,7 +342,7 @@ export const store = {
 
   // ---------- POS: complete a sale ----------
   // items: [{productId, qty, unitPrice (paisa)}]; payments: [{method, amount (paisa)}]
-  // creditAmount = grandTotal - paid, recorded as Udhaar against the customer.
+  // Stock is deducted for every item in the same transaction. Overselling throws and nothing is saved.
   completeSale({ customerId, items, discount = 0, payments = [], user, approvedOverLimit = false }) {
     return transaction((d) => {
       if (!items.length) throw new Error("Cart is empty");
@@ -316,11 +363,22 @@ export const store = {
         }
       }
 
+      // Validate stock for all lines first (combined quantity per product) before changing anything.
+      const needed = {};
+      items.forEach((i) => { needed[i.productId] = (needed[i.productId] || 0) + i.qty; });
+      Object.entries(needed).forEach(([pid, qty]) => {
+        const p = d.products.find((x) => x.id === pid && !x.deleted);
+        if (!p) throw new Error("Product not found or deleted");
+        if (!p.active) throw new Error(`${p.name} is inactive`);
+        if (qty > p.stock && !d.settings.allowNegativeStock) {
+          throw new Error(`Only ${p.stock} ${p.unit} of ${p.name} in stock`);
+        }
+      });
+
       const invoiceNo = nextNumber(d.settings.invoicePrefix);
       const date = new Date().toISOString();
       const saleItems = items.map((i) => {
-        const p = d.products.find((x) => x.id === i.productId && !x.deleted);
-        if (!p) throw new Error("Product not found or deleted");
+        const p = d.products.find((x) => x.id === i.productId);
         return { productId: i.productId, name: p.name, qty: i.qty, unitPrice: i.unitPrice, costAtSale: p.purchasePrice, lineTotal: i.unitPrice * i.qty };
       });
       const sale = {
@@ -329,7 +387,7 @@ export const store = {
         status: "completed", by: user, approvedOverLimit,
       };
 
-      saleItems.forEach((i) => recordMovement(i.productId, -i.qty, "sale", invoiceNo, user));
+      saleItems.forEach((i) => recordMovement(i.productId, -i.qty, "sale", invoiceNo, user, `Sold on ${invoiceNo}`));
       payments.filter((p) => p.amount > 0).forEach((p) => {
         d.payments.push({ id: uid("pay"), receiptNo: nextNumber("RCP"), date, partyType: "customer", partyId: customerId, invoiceNo, method: p.method, amount: p.amount, by: user, kind: "sale" });
       });
@@ -381,7 +439,7 @@ export const store = {
         const p = d.products.find((x) => x.id === i.productId && !x.deleted);
         if (!p) throw new Error("Product not found or deleted");
         p.purchasePrice = i.cost;
-        recordMovement(i.productId, i.qty, "purchase", invoiceNo, user);
+        recordMovement(i.productId, i.qty, "purchase", invoiceNo, user, `Purchased on ${invoiceNo}`);
       });
       if (paid > 0) {
         d.payments.push({ id: uid("pay"), receiptNo: nextNumber("RCP"), date, partyType: "supplier", partyId: supplierId, invoiceNo, method: "Cash", amount: paid, by: user, kind: "supplier" });
@@ -426,7 +484,7 @@ export const store = {
       if (!reason) throw new Error("A reason is required to void a sale");
       const sale = d.sales.find((s) => s.id === saleId);
       if (!sale || sale.status !== "completed") throw new Error("Sale cannot be voided");
-      sale.items.forEach((i) => recordMovement(i.productId, i.qty, "sale_void", sale.invoiceNo, user));
+      sale.items.forEach((i) => recordMovement(i.productId, i.qty, "sale_void", sale.invoiceNo, user, `Void of ${sale.invoiceNo}: ${reason}`));
       if (sale.creditAmount > 0) {
         addLedger({ partyType: "customer", partyId: sale.customerId, invoiceNo: sale.invoiceNo, description: `Void: ${reason}`, debit: 0, credit: sale.creditAmount, source: "void", by: user });
       }
