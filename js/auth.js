@@ -1,8 +1,13 @@
 // Authentication: signs in through the API and keeps the bearer token in localStorage.
-// Logging out clears only the token. Product data lives in the server database.
+// If the API server is unreachable (preview, or npm start not running), the app falls
+// back to a local demo mode: the same demo users sign in against the local store and
+// the session is kept in localStorage. When the server is back, server mode wins.
 import { api, session, ApiError } from "./api.js";
+import { store } from "./store.js";
 
 let cachedUser = null;
+const LOCAL_KEY = "rsms.localUser";
+const LOCAL_TOKEN = "local-demo";
 
 export const auth = {
   // Synchronous read used by the router. Returns the cached user from the last login or /me call.
@@ -10,14 +15,37 @@ export const auth = {
     return cachedUser;
   },
 
-  // Restores the session on page load by asking the server who the token belongs to.
+  // Restores the session on page load. A local-demo session is restored without the server;
+  // a real token is checked against the server, with a local fallback if the server is down.
   async restore() {
-    if (!session.getToken()) return null;
+    const token = session.getToken();
+    if (token === LOCAL_TOKEN) {
+      try {
+        cachedUser = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
+      } catch {
+        cachedUser = null;
+      }
+      if (cachedUser) return cachedUser;
+      session.clear();
+      return null;
+    }
+    if (!token) return null;
     try {
       const { user } = await api("/auth/me");
       cachedUser = user;
       return user;
-    } catch {
+    } catch (err) {
+      // Server unreachable: keep working in demo mode if a local session exists.
+      if (err instanceof ApiError && err.status === 0) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
+          if (saved) {
+            session.setToken(LOCAL_TOKEN);
+            cachedUser = saved;
+            return saved;
+          }
+        } catch { /* fall through to sign-out */ }
+      }
       session.clear();
       cachedUser = null;
       return null;
@@ -31,13 +59,27 @@ export const auth = {
       cachedUser = user;
       return { ok: true, user };
     } catch (err) {
+      // Only a network failure falls back to demo mode. Wrong credentials stay an error.
+      if (err instanceof ApiError && err.status === 0) {
+        const u = store.get().users.find(
+          (x) => x.email.toLowerCase() === email.toLowerCase() && x.password === password && x.active
+        );
+        if (!u) return { ok: false, error: "Email or password is incorrect" };
+        session.setToken(LOCAL_TOKEN);
+        cachedUser = { id: u.id, name: u.name, role: u.role, email: u.email, local: true };
+        try { localStorage.setItem(LOCAL_KEY, JSON.stringify(cachedUser)); } catch { /* private mode */ }
+        return { ok: true, user: cachedUser };
+      }
       return { ok: false, error: err instanceof ApiError ? err.message : "Sign-in failed" };
     }
   },
 
   async logout() {
-    try { await api("/auth/logout", { method: "POST" }); } catch { /* token may already be gone */ }
+    if (session.getToken() !== LOCAL_TOKEN) {
+      try { await api("/auth/logout", { method: "POST" }); } catch { /* token may already be gone */ }
+    }
     session.clear();
+    try { localStorage.removeItem(LOCAL_KEY); } catch { /* ignore */ }
     cachedUser = null;
   },
 };

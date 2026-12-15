@@ -1,11 +1,22 @@
-// Data layer. Products are stored on the server database; this module keeps a read cache for the UI.
-// Other modules (POS, sales, khata, purchases) still use the local cache. All money in the local
-// store is integer paisa. Product prices from the API are rupees and are converted here.
+// Data layer. When the API server is running, products live in the server database and this
+// module keeps a read cache for the UI. When the server is unreachable (status 0 network
+// errors only), every product call falls back to the local store so the app keeps working
+// as a demo. All money in the local store is integer paisa; server prices are rupees.
 import { uid, todayISO } from "./ui.js";
-import { api } from "./api.js";
+import { api, ApiError } from "./api.js";
 
 const KEY = "rsms.v1";
 export const LOW_STOCK_THRESHOLD = 5;
+
+// Demo catalogue used only when the API is unreachable and the local store is empty.
+const demoProducts = () => [
+  { id: "p1", code: "GRC-001", sku: "GRC-001", barcode: "8964000001", name: "Basmati Rice 5kg", categoryId: "c1", brandId: "b1", unit: "bag", purchasePrice: 185000, retailPrice: 215000, wholesalePrice: 205000, stock: 24, minStock: 5, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+  { id: "p2", code: "GRC-002", sku: "GRC-002", barcode: "8964000002", name: "Cooking Oil 5L", categoryId: "c1", brandId: "b1", unit: "bottle", purchasePrice: 320000, retailPrice: 365000, wholesalePrice: 350000, stock: 12, minStock: 4, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+  { id: "p3", code: "BEV-001", sku: "BEV-001", barcode: "8964000003", name: "Tea Pack 950g", categoryId: "c2", brandId: "b2", unit: "pack", purchasePrice: 142000, retailPrice: 165000, wholesalePrice: 158000, stock: 3, minStock: 5, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+  { id: "p4", code: "BEV-002", sku: "BEV-002", barcode: "8964000004", name: "Cola 1.5L", categoryId: "c2", brandId: "b1", unit: "bottle", purchasePrice: 16000, retailPrice: 20000, wholesalePrice: 18500, stock: 48, minStock: 12, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+  { id: "p5", code: "PC-001", sku: "PC-001", barcode: "8964000005", name: "Shampoo 200ml", categoryId: "c3", brandId: "b3", unit: "pcs", purchasePrice: 46000, retailPrice: 55000, wholesalePrice: 52000, stock: 0, minStock: 6, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+  { id: "p6", code: "PC-002", sku: "PC-002", barcode: "8964000006", name: "Toilet Soap 100g", categoryId: "c3", brandId: "b3", unit: "pcs", purchasePrice: 8500, retailPrice: 11000, wholesalePrice: 10000, stock: 60, minStock: 10, description: "", imageUrl: "", expiry: "", active: true, deleted: false },
+];
 
 const defaults = () => ({
   settings: {
@@ -59,6 +70,11 @@ const defaults = () => ({
 });
 
 let db = null;
+
+// True only when the failure is "server unreachable" — never for validation or auth errors.
+function isOffline(err) {
+  return err instanceof ApiError && err.status === 0;
+}
 
 function load() {
   try {
@@ -175,13 +191,23 @@ export const store = {
   },
 
   // Fetches every product and category of the signed-in shop from the database.
+  // If the server is unreachable, the local catalogue keeps working (demo mode).
   async loadProducts() {
-    const { products } = await api("/products");
-    db.products = products.map(fromServer);
-    const { categories } = await api("/categories");
-    db.categories = categories.map((c) => ({ id: c.id, name: c.name }));
-    persist();
-    return db.products;
+    try {
+      const { products } = await api("/products");
+      db.products = products.map(fromServer);
+      const { categories } = await api("/categories");
+      db.categories = categories.map((c) => ({ id: c.id, name: c.name }));
+      persist();
+      return db.products;
+    } catch (err) {
+      if (!isOffline(err)) throw err;
+      if (!db.products.length) {
+        db.products = demoProducts();
+        persist();
+      }
+      return db.products;
+    }
   },
 
   get() { return db; },
@@ -219,45 +245,105 @@ export const store = {
     });
   },
 
-  // ---------- Products (server-backed) ----------
+  // ---------- Products (server-backed, local fallback) ----------
   // Create: cache is updated only after the server confirms the insert.
   async saveProduct(data) {
     if (data.id) return this.updateProduct(data);
-    const { product, message } = await api("/products", { method: "POST", body: toServer(data) });
-    db.products.push(fromServer(product));
-    persist();
-    return { product: fromServer(product), message: message || "Product added successfully." };
+    try {
+      const { product, message } = await api("/products", { method: "POST", body: toServer(data) });
+      db.products.push(fromServer(product));
+      persist();
+      return { product: fromServer(product), message: message || "Product added successfully." };
+    } catch (err) {
+      if (!isOffline(err)) throw err;
+      return this.localSaveProduct(data);
+    }
   },
 
   // Edit by unique ID. Updates the existing record and never creates a duplicate.
   async updateProduct(data) {
-    const { product, message } = await api(`/products/${encodeURIComponent(data.id)}`, { method: "PUT", body: toServer(data) });
-    const ui = fromServer(product);
-    db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
-    persist();
-    return { product: ui, message: message || "Product updated successfully." };
+    try {
+      const { product, message } = await api(`/products/${encodeURIComponent(data.id)}`, { method: "PUT", body: toServer(data) });
+      const ui = fromServer(product);
+      db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
+      persist();
+      return { product: ui, message: message || "Product updated successfully." };
+    } catch (err) {
+      if (!isOffline(err)) throw err;
+      return this.localUpdateProduct(data);
+    }
   },
 
   // Soft delete on the server, then removed from the cache.
   async deleteProduct(id) {
-    await api(`/products/${encodeURIComponent(id)}`, { method: "DELETE" });
-    db.products = db.products.filter((p) => p.id !== id);
-    persist();
-    return { mode: "soft" };
+    try {
+      await api(`/products/${encodeURIComponent(id)}`, { method: "DELETE" });
+      db.products = db.products.filter((p) => p.id !== id);
+      persist();
+      return { mode: "soft" };
+    } catch (err) {
+      if (!isOffline(err)) throw err;
+      transaction((d) => {
+        const p = d.products.find((x) => x.id === id);
+        if (p) { p.deleted = true; p.active = false; }
+      });
+      db.products = db.products.filter((p) => p.id !== id);
+      persist();
+      return { mode: "soft" };
+    }
   },
 
   // Activate / deactivate by ID (page passes the ID only). Saved to the server first.
   async toggleProduct(id) {
     const current = db.products.find((x) => x.id === id && !x.deleted);
     if (!current) throw new Error("Product not found");
-    const { product, message } = await api(`/products/${encodeURIComponent(id)}/active`, {
-      method: "PATCH",
-      body: { active: !current.active },
+    try {
+      const { product, message } = await api(`/products/${encodeURIComponent(id)}/active`, {
+        method: "PATCH",
+        body: { active: !current.active },
+      });
+      const ui = fromServer(product);
+      db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
+      persist();
+      return { product: ui, message };
+    } catch (err) {
+      if (!isOffline(err)) throw err;
+      const updated = transaction((d) => {
+        const p = d.products.find((x) => x.id === id);
+        p.active = !p.active;
+        return p;
+      });
+      return { product: updated, message: updated.active ? "Product activated." : "Product deactivated." };
+    }
+  },
+
+  // ----- Local (offline demo) product operations. Same rules as the server: unique SKU, soft delete. -----
+  localSaveProduct(data) {
+    return transaction((d) => {
+      const sku = String(data.code || "").trim().toUpperCase();
+      if (!sku) throw new Error("Product code / SKU is required");
+      if (d.products.some((p) => !p.deleted && String(p.sku || p.code || "").toUpperCase() === sku)) {
+        throw new Error("This SKU is already used by another product");
+      }
+      const p = { ...data, code: sku, sku, id: uid("p"), active: true, deleted: false };
+      d.products.push(p);
+      audit("product.create", `${p.name} (${sku}) — offline demo`, "demo");
+      return { product: p, message: "Product added (offline demo mode — start the API to save to the database)." };
     });
-    const ui = fromServer(product);
-    db.products = db.products.map((p) => (p.id === ui.id ? ui : p));
-    persist();
-    return { product: ui, message };
+  },
+
+  localUpdateProduct(data) {
+    return transaction((d) => {
+      const p = d.products.find((x) => x.id === data.id && !x.deleted);
+      if (!p) throw new Error("Product not found");
+      const sku = String(data.code || "").trim().toUpperCase();
+      if (d.products.some((x) => !x.deleted && x.id !== data.id && String(x.sku || x.code || "").toUpperCase() === sku)) {
+        throw new Error("This SKU is already used by another product");
+      }
+      Object.assign(p, data, { code: sku, sku });
+      audit("product.update", `${p.name} (${sku}) — offline demo`, "demo");
+      return { product: p, message: "Product updated (offline demo mode)." };
+    });
   },
 
   // Relative stock change for local sales and adjustments.
