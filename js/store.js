@@ -1,170 +1,96 @@
-import api from "../js/api.js";
-import ui from "../js/ui.js";
+/* Store module – central point for all data operations.
+   All product actions are now persisted to the backend API.
+   The store keeps an in‑memory cache that mirrors the server state.
+*/
 
-const STORE_KEY = "rsms_store";
+import { api } from "./api.js";
+import { showToast } from "./ui.js";
 
-/**
- * Central store handling products and user session.
- * All product data is the authoritative source from the backend.
- * The store mirrors the data in localStorage only for quick UI access;
- * it never overwrites the backend data.
- */
-class Store {
-  constructor() {
-    this.state = {
-      user: null, // { id, email, name, token }
-      products: [], // products belonging to the logged‑in user
-    };
-    this._loadFromLocalStorage();
+let currentUser = null; // { id, email, role, token? }
+let productsCache = [];
+
+// ---------- AUTH ----------
+export function setUser(user) {
+  currentUser = user;
+  // Persist user in localStorage so the session survives refresh
+  localStorage.setItem("rsms_user", JSON.stringify(user));
+}
+
+export function getUser() {
+  if (!currentUser) {
+    const stored = localStorage.getItem("rsms_user");
+    if (stored) currentUser = JSON.parse(stored);
   }
+  return currentUser;
+}
 
-  /* ------------------------------------------------------------------ *
-   *  Session handling
-   * ------------------------------------------------------------------ */
-  setUser(user) {
-    this.state.user = user;
-    this._saveToLocalStorage();
+export function clearUser() {
+  currentUser = null;
+  localStorage.removeItem("rsms_user");
+}
+
+// ---------- PRODUCT CACHE ----------
+export function setProducts(products) {
+  productsCache = products;
+  // Keep a shallow copy in localStorage for quick offline reads
+  localStorage.setItem("rsms_products", JSON.stringify(products));
+}
+
+export function getProducts() {
+  if (productsCache.length) return productsCache;
+  const stored = localStorage.getItem("rsms_products");
+  if (stored) {
+    productsCache = JSON.parse(stored);
+    return productsCache;
   }
+  return [];
+}
 
-  clearUser() {
-    this.state.user = null;
-    this.state.products = [];
-    this._saveToLocalStorage();
+// ---------- API CALLS ----------
+export async function loadProducts() {
+  if (!currentUser) {
+    setProducts([]);
+    return [];
   }
-
-  isLoggedIn() {
-    return !!this.state.user;
-  }
-
-  getUserId() {
-    return this.state.user?.id;
-  }
-
-  /* ------------------------------------------------------------------ *
-   *  Product CRUD – always talk to the server first
-   * ------------------------------------------------------------------ */
-  async loadProducts() {
-    if (!this.isLoggedIn()) {
-      this.state.products = [];
-      this._saveToLocalStorage();
-      return;
-    }
-
-    try {
-      const products = await api.get("/products", {
-        params: { userId: this.getUserId() },
-      });
-      // Server returns only this user's products – no need to filter further
-      this.state.products = products;
-      this._saveToLocalStorage();
-    } catch (err) {
-      ui.toast("Unable to load products. Check the server.", "error");
-      console.error(err);
-    }
-  }
-
-  async addProduct(product) {
-    if (!this.isLoggedIn()) throw new Error("Not authenticated");
-    try {
-      const saved = await api.post("/products", {
-        ...product,
-        userId: this.getUserId(),
-      });
-      this.state.products.push(saved);
-      this._saveToLocalStorage();
-      return saved;
-    } catch (err) {
-      ui.toast("Failed to add product.", "error");
-      console.error(err);
-      throw err;
-    }
-  }
-
-  async editProduct(id, updates) {
-    if (!this.isLoggedIn()) throw new Error("Not authenticated");
-    try {
-      const updated = await api.put(`/products/${id}`, {
-        ...updates,
-        userId: this.getUserId(),
-      });
-      const idx = this.state.products.findIndex((p) => p.id === id);
-      if (idx !== -1) this.state.products[idx] = updated;
-      this._saveToLocalStorage();
-      return updated;
-    } catch (err) {
-      ui.toast("Failed to update product.", "error");
-      console.error(err);
-      throw err;
-    }
-  }
-
-  async deleteProduct(id) {
-    if (!this.isLoggedIn()) throw new Error("Not authenticated");
-    try {
-      await api.delete(`/products/${id}`, {
-        params: { userId: this.getUserId() },
-      });
-      this.state.products = this.state.products.filter((p) => p.id !== id);
-      this._saveToLocalStorage();
-    } catch (err) {
-      ui.toast("Failed to delete product.", "error");
-      console.error(err);
-      throw err;
-    }
-  }
-
-  async toggleProduct(id, active) {
-    if (!this.isLoggedIn()) throw new Error("Not authenticated");
-    try {
-      const updated = await api.patch(`/products/${id}`, {
-        active,
-        userId: this.getUserId(),
-      });
-      const idx = this.state.products.findIndex((p) => p.id === id);
-      if (idx !== -1) this.state.products[idx] = updated;
-      this._saveToLocalStorage();
-      return updated;
-    } catch (err) {
-      ui.toast("Failed to change product status.", "error");
-      console.error(err);
-      throw err;
-    }
-  }
-
-  /* ------------------------------------------------------------------ *
-   *  Local storage mirroring (read‑only for UI speed)
-   * ------------------------------------------------------------------ */
-  _saveToLocalStorage() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(this.state));
-    } catch (e) {
-      console.warn("Unable to write store to localStorage", e);
-    }
-  }
-
-  _loadFromLocalStorage() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        this.state = {
-          user: parsed.user || null,
-          products: parsed.products || [],
-        };
-      }
-    } catch (e) {
-      console.warn("Unable to read store from localStorage", e);
-    }
-  }
-
-  /* ------------------------------------------------------------------ *
-   *  Helpers used by UI
-   * ------------------------------------------------------------------ */
-  getProducts() {
-    return this.state.products.slice(); // return a copy
+  try {
+    const data = await api.get(`/products?ownerId=${currentUser.id}`);
+    setProducts(data);
+    return data;
+  } catch (err) {
+    showToast("Failed to load products.", "error");
+    throw err;
   }
 }
 
-/* Export a singleton */
-const store = new Store();
-export default store;
+export async function addProduct(product) {
+  if (!currentUser) throw new Error("Not authenticated");
+  const payload = { ...product, ownerId: currentUser.id };
+  const created = await api.post("/products", payload);
+  // Refresh cache from server to ensure IDs are correct
+  await loadProducts();
+  return created;
+}
+
+export async function editProduct(productId, updates) {
+  if (!currentUser) throw new Error("Not authenticated");
+  const updated = await api.put(`/products/${productId}`, {
+    ...updates,
+    ownerId: currentUser.id,
+  });
+  await loadProducts();
+  return updated;
+}
+
+export async function deleteProduct(productId) {
+  if (!currentUser) throw new Error("Not authenticated");
+  await api.delete(`/products/${productId}?ownerId=${currentUser.id}`);
+  await loadProducts();
+}
+
+export async function toggleProduct(productId) {
+  if (!currentUser) throw new Error("Not authenticated");
+  await api.patch(`/products/${productId}/toggle`, {
+    ownerId: currentUser.id,
+  });
+  await loadProducts();
+}

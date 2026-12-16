@@ -1,76 +1,86 @@
-// Persistent database layer. Data is written to data/db.json with an atomic
-// write (temp file + rename) so a crash can never leave a half-written file.
-// Every product is stored with a shopId, so each shop only sees its own records.
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import crypto from "node:crypto";
+const fs = require('fs');
+const path = require('path');
+const DB_FILE = path.join(__dirname, 'data.json');
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "data");
-const DB_FILE = path.join(DATA_DIR, "db.json");
-
-const seed = () => ({
-  shops: [{ id: "shop1", name: "Al-Noor General Store" }],
-  users: [
-    { id: "u1", shopId: "shop1", name: "Owner Account", email: "owner@rsms.pk", password: "Owner@123", role: "Owner", active: true },
-    { id: "u2", shopId: "shop1", name: "Ali Cashier", email: "cashier@rsms.pk", password: "Cashier@123", role: "Cashier", active: true },
-  ],
-  sessions: {},
-  categories: [
-    { id: "c1", shopId: "shop1", name: "Grocery" },
-    { id: "c2", shopId: "shop1", name: "Beverages" },
-    { id: "c3", shopId: "shop1", name: "Personal Care" },
-  ],
-  products: [],
-  counters: { product: 0 },
-});
-
-let state = null;
-
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+// Ensure the data file exists
+if (!fs.existsSync(DB_FILE)) {
+  fs.writeFileSync(DB_FILE, JSON.stringify({ users: [], products: [] }, null, 2));
 }
 
-export function load() {
-  ensureDir();
-  if (!fs.existsSync(DB_FILE)) {
-    state = seed();
-    save();
-    return state;
-  }
-  // A corrupt file must not be silently replaced by the seed (that would lose data).
-  state = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-  return state;
+// Helper to read the whole DB
+function readDB() {
+  const raw = fs.readFileSync(DB_FILE, 'utf-8');
+  return JSON.parse(raw);
 }
 
-// Atomic write: write to a temp file, then rename over the real file.
-export function save() {
-  ensureDir();
-  const tmp = DB_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
-  fs.renameSync(tmp, DB_FILE);
+// Helper to write the whole DB
+function writeDB(data) {
+  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-export function db() {
-  if (!state) load();
-  return state;
+// ---------- USER HANDLING ----------
+function findUserByEmail(email) {
+  const db = readDB();
+  return db.users.find(u => u.email === email);
 }
 
-// Runs fn on a copy of the data. Only commits to disk if fn succeeds.
-export function transaction(fn) {
-  const work = db();
-  const snapshot = JSON.parse(JSON.stringify(work));
-  try {
-    const result = fn(work);
-    save();
-    return result;
-  } catch (err) {
-    state = snapshot;
-    throw err;
-  }
+function createUser(email, passwordHash, role) {
+  const db = readDB();
+  const id = Date.now().toString(); // simple unique id
+  const user = { id, email, passwordHash, role };
+  db.users.push(user);
+  writeDB(db);
+  return user;
 }
 
-export function newId(prefix) {
-  return prefix + crypto.randomBytes(8).toString("hex");
+// ---------- PRODUCT HANDLING ----------
+function getProductsByUserId(userId) {
+  const db = readDB();
+  return db.products.filter(p => p.ownerId === userId);
 }
+
+function addProduct(product) {
+  const db = readDB();
+  const newProduct = { ...product, id: Date.now().toString() };
+  db.products.push(newProduct);
+  writeDB(db);
+  return newProduct;
+}
+
+function updateProduct(productId, updates, userId) {
+  const db = readDB();
+  const idx = db.products.findIndex(p => p.id === productId && p.ownerId === userId);
+  if (idx === -1) return null;
+  db.products[idx] = { ...db.products[idx], ...updates };
+  writeDB(db);
+  return db.products[idx];
+}
+
+function deleteProduct(productId, userId) {
+  const db = readDB();
+  const before = db.products.length;
+  db.products = db.products.filter(p => !(p.id === productId && p.ownerId === userId));
+  const after = db.products.length;
+  writeDB(db);
+  return before !== after;
+}
+
+function toggleProductActive(productId, userId) {
+  const db = readDB();
+  const product = db.products.find(p => p.id === productId && p.ownerId === userId);
+  if (!product) return null;
+  product.active = !product.active;
+  writeDB(db);
+  return product;
+}
+
+// Export API
+module.exports = {
+  findUserByEmail,
+  createUser,
+  getProductsByUserId,
+  addProduct,
+  updateProduct,
+  deleteProduct,
+  toggleProductActive,
+};
