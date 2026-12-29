@@ -11,7 +11,7 @@ export const auth = {
     return cachedUser;
   },
 
-  // Restores the session on page load. A local-demo session is restored without the server;
+  // Restores the session on page load. A local‑demo session is restored without the server;
   // a real token is checked against the server.
   async restore() {
     const token = session.getToken();
@@ -37,4 +37,47 @@ export const auth = {
           const saved = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
           if (saved) {
             session.setToken(LOCAL_TOKEN);
-            ca
+            cachedUser = saved;
+            return saved;
+          }
+        } catch {
+          // ignore parsing errors
+        }
+      }
+      session.clear();
+      return null;
+    }
+  },
+
+  // Perform a login request, store token & user locally.
+  async login(email, password) {
+    const { token, user } = await api("/auth/login", {
+      method: "POST",
+      body: { email, password },
+    });
+    session.setToken(token);
+    cachedUser = user;
+    localStorage.setItem(LOCAL_KEY, JSON.stringify(user));
+    return user;
+  },
+
+  // Log out the current user.
+  logout() {
+    session.clear();
+    cachedUser = null;
+    localStorage.removeItem(LOCAL_KEY);
+    store.clear(); // remove any cached UI state
+  },
+
+  // Register a new user (used by the registration page).
+  async register(data) {
+    const { token, user } = await api("/auth/register", {
+      method: "POST",
+      body: data,
+    });
+    session.setToken(token);
+    cachedUser = user;
+    localStorage.setItem(LOCAL_KEY, JSON.stringify(user));
+    return user;
+  },
+};
