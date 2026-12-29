@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="RSMS - Retail Shop Management System for Pakistani shopkeepers: POS, inventory, Udhaar and Khata, purchases and profit reports in PKR." />
+  <meta name="description" content="RSMS - Retail Shop Management System: POS, inventory, Udhaar and Khata, purchases and profit reports." />
   <meta name="robots" content="noindex, nofollow" />
   <title>RSMS - Retail Shop Management</title>
   <link rel="stylesheet" href="css/style.css" />
@@ -11,33 +11,8 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
 </head>
 <body>
-  <!-- Login screen -->
-  <div id="login-view" class="login-wrap" hidden>
-    <main class="login-card">
-      <div class="brand brand-lg">
-        <span class="brand-mark"><i data-lucide="store"></i></span>
-        <div>
-          <h1>RSMS</h1>
-          <p class="muted">Retail Shop Management System</p>
-        </div>
-      </div>
-      <form id="login-form" novalidate>
-        <div class="field">
-          <label for="login-email">Email</label>
-          <input id="login-email" type="email" autocomplete="username" required />
-          <span class="field-error" id="login-email-error"></span>
-        </div>
-        <div class="field">
-          <label for="login-password">Password</label>
-          <input id="login-password" type="password" autocomplete="current-password" required />
-          <span class="field-error" id="login-password-error"></span>
-        </div>
-        <p class="form-error" id="login-error" role="alert"></p>
-        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
-      </form>
-      <p class="muted small">Demo — owner@rsms.pk / Owner@123 · cashier@rsms.pk / Cashier@123</p>
-    </main>
-  </div>
+  <!-- Login screen (rendered by js/pages/login.js) -->
+  <div id="login-view" class="login-wrap" hidden></div>
 
   <!-- App shell -->
   <div id="app-view" class="app" hidden>

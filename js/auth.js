@@ -1,7 +1,5 @@
 // Authentication: signs in through the API and keeps the bearer token in localStorage.
-// If the API server is unreachable (preview, or npm start not running), the app falls
-// back to a local demo mode: the same demo users sign in against the local store and
-// the session is kept in localStorage. When the server is back, server mode wins.
+// All credentials live on the server (bcrypt-hashed); nothing is validated client-side.
 import { api, session, ApiError } from "./api.js";
 import { store } from "./store.js";
 
@@ -16,7 +14,7 @@ export const auth = {
   },
 
   // Restores the session on page load. A local-demo session is restored without the server;
-  // a real token is checked against the server, with a local fallback if the server is down.
+  // a real token is checked against the server.
   async restore() {
     const token = session.getToken();
     if (token === LOCAL_TOKEN) {
@@ -35,7 +33,7 @@ export const auth = {
       cachedUser = user;
       return user;
     } catch (err) {
-      // Server unreachable: keep working in demo mode if a local session exists.
+      // Server unreachable: keep an existing local session working (offline continuity).
       if (err instanceof ApiError && err.status === 0) {
         try {
           const saved = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
@@ -59,17 +57,6 @@ export const auth = {
       cachedUser = user;
       return { ok: true, user };
     } catch (err) {
-      // Only a network failure falls back to demo mode. Wrong credentials stay an error.
-      if (err instanceof ApiError && err.status === 0) {
-        const u = store.get().users.find(
-          (x) => x.email.toLowerCase() === email.toLowerCase() && x.password === password && x.active
-        );
-        if (!u) return { ok: false, error: "Email or password is incorrect" };
-        session.setToken(LOCAL_TOKEN);
-        cachedUser = { id: u.id, name: u.name, role: u.role, email: u.email, local: true };
-        try { localStorage.setItem(LOCAL_KEY, JSON.stringify(cachedUser)); } catch { /* private mode */ }
-        return { ok: true, user: cachedUser };
-      }
       return { ok: false, error: err instanceof ApiError ? err.message : "Sign-in failed" };
     }
   },
@@ -88,15 +75,18 @@ export const auth = {
     }
   },
 
-  // 14-day demo account with sample data, identical features to a paid account.
-  async startDemo() {
+  // Private 14-day demo account: the visitor's own email + password, a separate
+  // demo shop with sample data, and identical features to a paid account.
+  async startDemo(data) {
     try {
-      const { token, user, days } = await api("/auth/demo", { method: "POST" });
+      const { token, user, days } = await api("/auth/demo", { method: "POST", body: data });
       session.setToken(token);
       cachedUser = user;
       return { ok: true, user, days };
     } catch (err) {
-      return { ok: false, error: err instanceof ApiError ? err.message : "Could not start the demo", offline: err instanceof ApiError && err.status === 0 };
+      if (err instanceof ApiError)
+        return { ok: false, error: err.message, errors: err.errors || {}, offline: err.status === 0 };
+      return { ok: false, error: "Could not start the demo" };
     }
   },
 

@@ -34,11 +34,8 @@ function seed() {
   });
   const c1 = uid("c_"), c2 = uid("c_"), b1 = uid("b_"), b2 = uid("b_");
   return {
-    users: [
-      { id: "u1", name: "Ahmed Raza", email: "owner@rsms.pk", password: "Owner@123", role: "Owner", active: true },
-      { id: "u2", name: "Bilal Khan", email: "cashier@rsms.pk", password: "Cashier@123", role: "Cashier", active: true },
-      { id: "u3", name: "Sana Malik", email: "manager@rsms.pk", password: "Manager@123", role: "Manager", active: true },
-    ],
+    // No passwords here: authentication is handled entirely by the server (bcrypt-hashed).
+    users: [],
     categories: [
       { id: c1, name: "Groceries", shopId: "shop1" },
       { id: c2, name: "Beverages", shopId: "shop1" },
@@ -295,12 +292,11 @@ export const store = {
       const u = this.db.users.find((x) => x.id === data.id);
       if (!u) throw new Error("User not found");
       Object.assign(u, { name: data.name, email: data.email, role: data.role, active: data.active });
-      if (data.password) u.password = data.password;
       this.audit("Edited user", u.email, byUser);
     } else {
       if (!data.password || data.password.length < 6) throw new Error("Password must be at least 6 characters");
       if (this.db.users.some((u) => u.email.toLowerCase() === data.email.toLowerCase())) throw new Error("Email already in use");
-      this.db.users.push({ id: uid("u_"), name: data.name, email: data.email, password: data.password, role: data.role, active: true });
+      this.db.users.push({ id: uid("u_"), name: data.name, email: data.email, role: data.role, active: true });
       this.audit("Added user", data.email, byUser);
     }
     this.persist();

@@ -71,18 +71,42 @@ const adminOnly = (req, res, next) =>
 const OWNER = ["Owner"];
 const CAN_WRITE = ["Owner", "Manager", "Accountant"];
 
+// Validates the shared registration payload (used by both register and demo).
+function validateRegistration(body) {
+  const shopName = String(body?.shopName || "").trim();
+  const name = String(body?.name || "").trim();
+  const email = String(body?.email || "").trim().toLowerCase();
+  const password = String(body?.password || "");
+  const errors = {};
+  if (!shopName) errors.shopName = "Shop name is required";
+  if (!name) errors.name = "Your name is required";
+  if (!/^\S+@\S+\.\S+$/.test(email)) errors.email = "Enter a valid email address";
+  if (password.length < 8) errors.password = "Password must be at least 8 characters";
+  return { shopName, name, email, password, errors };
+}
+
+// Seeds a new shop with a small sample catalogue so it is explorable immediately.
+async function seedSampleData(shopId) {
+  const cat = (await query("INSERT INTO categories (shop_id, name) VALUES ($1, 'Groceries') RETURNING id", [shopId])).rows[0].id;
+  const brand = (await query("INSERT INTO brands (shop_id, name) VALUES ($1, 'Sample Brand') RETURNING id", [shopId])).rows[0].id;
+  const samples = [
+    ["S001", "Sugar 5kg Bag", 900, 1050, 20],
+    ["S002", "Tea Pack 950g", 1500, 1750, 12],
+    ["S003", "Cooking Oil 5L", 2800, 3200, 8],
+    ["S004", "Soft Drink 1.5L", 180, 250, 48],
+  ];
+  for (const [sku, name, cost, price, stock] of samples) {
+    await query(
+      "INSERT INTO products (shop_id, sku, name, category_id, brand_id, purchase_price, selling_price, stock, min_stock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,5)",
+      [shopId, sku, name, cat, brand, cost, price, stock]
+    );
+  }
+}
+
 // ---------- auth ----------
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const shopName = String(req.body?.shopName || "").trim();
-    const name = String(req.body?.name || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-    const errors = {};
-    if (!shopName) errors.shopName = "Shop name is required";
-    if (!name) errors.name = "Your name is required";
-    if (!/^\S+@\S+\.\S+$/.test(email)) errors.email = "Enter a valid email address";
-    if (password.length < 8) errors.password = "Password must be at least 8 characters";
+    const { shopName, name, email, password, errors } = validateRegistration(req.body);
     if (Object.keys(errors).length) return bad(res, 422, "Please fix the highlighted fields", errors);
 
     const dup = await query("SELECT id FROM users WHERE email = $1", [email]);
@@ -128,40 +152,32 @@ app.post("/api/auth/login", async (req, res) => {
   }
 });
 
-// Demo account: an isolated shop with sample data, identical features, expires in 14 days.
+// Demo registration: each visitor gets their OWN private demo shop with their own
+// email + bcrypt-hashed password, sample data, and every feature a paid account has.
+// The 14-day countdown starts at creation; expiry blocks access but never deletes data.
 app.post("/api/auth/demo", async (req, res) => {
   try {
-    const stamp = crypto.randomBytes(4).toString("hex");
-    const email = `demo.${stamp}@demo.rsms`;
-    const hash = await bcrypt.hash(crypto.randomBytes(12).toString("hex"), 10);
+    const { shopName, name, email, password, errors } = validateRegistration(req.body);
+    if (Object.keys(errors).length) return bad(res, 422, "Please fix the highlighted fields", errors);
+
+    const dup = await query("SELECT id FROM users WHERE email = $1", [email]);
+    if (dup.rows.length) return bad(res, 422, "Please fix the highlighted fields", { email: "This email is already registered — sign in instead" });
+
+    const hash = await bcrypt.hash(password, 10);
     const shop = (await query(
       "INSERT INTO shops (name, owner_email, status, is_demo) VALUES ($1, $2, 'active', true) RETURNING *",
-      ["Demo Shop (Sample Data)", email]
+      [shopName, email]
     )).rows[0];
     const user = (await query(
-      "INSERT INTO users (shop_id, name, email, password_hash, role) VALUES ($1, 'Demo Owner', $2, $3, 'Owner') RETURNING *",
-      [shop.id, email, hash]
+      "INSERT INTO users (shop_id, name, email, password_hash, role) VALUES ($1, $2, $3, $4, 'Owner') RETURNING *",
+      [shop.id, name, email, hash]
     )).rows[0];
     await query(
-      "INSERT INTO subscriptions (shop_id, plan, status, expires_at) VALUES ($1, 'demo', 'active', NOW() + INTERVAL '" + DEMO_DAYS + " days')",
+      "INSERT INTO subscriptions (shop_id, plan, status, starts_at, expires_at) VALUES ($1, 'demo', 'active', NOW(), NOW() + INTERVAL '" + DEMO_DAYS + " days')",
       [shop.id]
     );
     await query("INSERT INTO settings (shop_id, data) VALUES ($1, '{}')", [shop.id]);
-    // Sample catalogue so the demo is explorable immediately.
-    const cat = (await query("INSERT INTO categories (shop_id, name) VALUES ($1, 'Groceries') RETURNING id", [shop.id])).rows[0].id;
-    const brand = (await query("INSERT INTO brands (shop_id, name) VALUES ($1, 'Sample Brand') RETURNING id", [shop.id])).rows[0].id;
-    const samples = [
-      ["S001", "Sugar 5kg Bag", 900, 1050, 20],
-      ["S002", "Tea Pack 950g", 1500, 1750, 12],
-      ["S003", "Cooking Oil 5L", 2800, 3200, 8],
-      ["S004", "Soft Drink 1.5L", 180, 250, 48],
-    ];
-    for (const [sku, name, cost, price, stock] of samples) {
-      await query(
-        "INSERT INTO products (shop_id, sku, name, category_id, brand_id, purchase_price, selling_price, stock, min_stock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,5)",
-        [shop.id, sku, name, cat, brand, cost, price, stock]
-      );
-    }
+    await seedSampleData(shop.id);
     const t = token();
     await query("INSERT INTO sessions (token, user_id) VALUES ($1, $2)", [t, user.id]);
     res.status(201).json({ token: t, user: publicUser(user), demo: true, days: DEMO_DAYS });
