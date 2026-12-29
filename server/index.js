@@ -1,37 +1,42 @@
-import express from "express";
-import cors from "cors";
-import db from "./db.js";
+const express = require("express");
+const path = require("path");
+const cors = require("cors");
+const helmet = require("helmet");
+const morgan = require("morgan");
+require("dotenv").config();
+
+const apiRouter = require("./routes/api"); // assuming you have an API router
+const db = require("./db");
 
 const app = express();
-const PORT = process.env.PORT || 3000; // use env var in production
-const HOST = "0.0.0.0"; // bind to all interfaces so external requests work
 
-// Middleware
-app.use(cors({ origin: "*", credentials: true }));
+// Security & logging
+app.use(helmet());
+app.use(cors({ origin: true, credentials: true }));
+app.use(morgan("combined"));
 app.use(express.json());
 
-// Simple health check
-app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", timestamp: Date.now() });
+// Serve static frontend files
+app.use(express.static(path.join(__dirname, ".."))); // root folder contains index.html, css, js, etc.
+
+// API routes under /api
+app.use("/api", apiRouter);
+
+// Fallback for SPA – return index.html for any non‑API route
+app.get("*", (req, res) => {
+  res.sendFile(path.join(__dirname, "..", "index.html"));
 });
 
-// Import routes (login, register, demo, etc.)
-import authRoutes from "./routes/auth.js";
-app.use("/api", authRoutes);
-
-// Start server after DB connection is verified
-async function startServer() {
+// Start server
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, "0.0.0.0", async () => {
   try {
-    await db.connect(); // will throw on failure
-    app.listen(PORT, HOST, () => {
-      console.log(`🚀 Server running at http://${HOST}:${PORT}`);
-    });
+    await db.connect(); // ensure DB connection on start
+    console.log(`🚀 Server running on http://0.0.0.0:${PORT}`);
   } catch (err) {
-    console.error("❌ Failed to start server – database connection error:", err);
+    console.error("❌ Database connection failed:", err);
     process.exit(1);
   }
-}
+});
 
-startServer();
-
-export default app; // useful for testing
+module.exports = app; // export for testing if needed
