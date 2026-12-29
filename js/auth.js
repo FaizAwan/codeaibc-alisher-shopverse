@@ -1,83 +1,77 @@
-import { api, ApiError } from "./api.js";
-import { store, session } from "./store.js";
+/**
+ * Authentication module
+ * Handles login, logout and session persistence.
+ * Updated to import the correct session utilities from store.js.
+ */
 
-let cachedUser = null;
-const LOCAL_KEY = "rsms.localUser";
-const LOCAL_TOKEN = "local-demo";
+import { apiCall } from "./api.js";
+// The session utilities are defined in store.js, not api.js
+import { session, setSession, clearSession } from "./store.js";
 
-export const auth = {
-  // Synchronous read used by the router. Returns the cached user from the last login or /me call.
-  current() {
-    return cachedUser;
-  },
+const loginForm = document.getElementById("login-form");
+const emailInput = document.getElementById("email");
+const passwordInput = document.getElementById("password");
+const loginBtn = document.getElementById("login-btn");
+const errorBox = document.getElementById("login-error");
 
-  // Restores the session on page load. A local‑demo session is restored without the server;
-  // a real token is checked against the server.
-  async restore() {
-    const token = session.getToken();
-    if (token === LOCAL_TOKEN) {
-      try {
-        cachedUser = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
-      } catch {
-        cachedUser = null;
-      }
-      if (cachedUser) return cachedUser;
-      session.clear();
-      return null;
-    }
-    if (!token) return null;
-    try {
-      const { user } = await api("/auth/me");
-      cachedUser = user;
-      return user;
-    } catch (err) {
-      // Server unreachable: keep an existing local session working (offline continuity).
-      if (err instanceof ApiError && err.status === 0) {
-        try {
-          const saved = JSON.parse(localStorage.getItem(LOCAL_KEY) || "null");
-          if (saved) {
-            session.setToken(LOCAL_TOKEN);
-            cachedUser = saved;
-            return saved;
-          }
-        } catch {
-          // ignore parsing errors
-        }
-      }
-      session.clear();
-      return null;
-    }
-  },
+/**
+ * Perform login using the backend API.
+ * On success, store the session token and user info.
+ */
+async function login(event) {
+  event.preventDefault();
+  loginBtn.disabled = true;
+  errorBox.textContent = "";
 
-  // Perform a login request, store token & user locally.
-  async login(email, password) {
-    const { token, user } = await api("/auth/login", {
+  try {
+    const response = await apiCall("/auth/login", {
       method: "POST",
-      body: { email, password },
+      body: JSON.stringify({
+        email: emailInput.value.trim(),
+        password: passwordInput.value,
+      }),
+      headers: { "Content-Type": "application/json" },
     });
-    session.setToken(token);
-    cachedUser = user;
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(user));
-    return user;
-  },
 
-  // Log out the current user.
-  logout() {
-    session.clear();
-    cachedUser = null;
-    localStorage.removeItem(LOCAL_KEY);
-    store.clear(); // remove any cached UI state
-  },
+    // Expected response: { token, user }
+    setSession(response.token, response.user);
+    // Notify the rest of the app that a user is now logged in
+    window.dispatchEvent(new CustomEvent("session:login", { detail: response.user }));
+  } catch (err) {
+    console.error("Login failed:", err);
+    errorBox.textContent = err.message || "Login failed. Please try again.";
+  } finally {
+    loginBtn.disabled = false;
+  }
+}
 
-  // Register a new user (used by the registration page).
-  async register(data) {
-    const { token, user } = await api("/auth/register", {
-      method: "POST",
-      body: data,
-    });
-    session.setToken(token);
-    cachedUser = user;
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(user));
-    return user;
-  },
-};
+/**
+ * Logout the current user.
+ * Clears session data and notifies the app.
+ */
+function logout() {
+  clearSession();
+  window.dispatchEvent(new Event("session:logout"));
+}
+
+/**
+ * Initialize authentication listeners.
+ */
+function initAuth() {
+  if (loginForm) {
+    loginForm.addEventListener("submit", login);
+  }
+
+  // Expose logout function globally for UI components
+  window.rsmsLogout = logout;
+
+  // If a session already exists (e.g., after page refresh), broadcast it
+  if (session?.token) {
+    window.dispatchEvent(new CustomEvent("session:login", { detail: session.user }));
+  }
+}
+
+// Auto‑run on module load
+initAuth();
+
+export { login, logout };
