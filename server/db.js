@@ -1,86 +1,59 @@
+// RSMS API storage: a simple persistent JSON database (server/data.json).
+// Provides db(), transaction(), newId() and load() used by server/index.js.
 const fs = require('fs');
 const path = require('path');
 const DB_FILE = path.join(__dirname, 'data.json');
 
-// Ensure the data file exists
-if (!fs.existsSync(DB_FILE)) {
-  fs.writeFileSync(DB_FILE, JSON.stringify({ users: [], products: [] }, null, 2));
+const SEED = {
+  sessions: {},
+  users: [
+    { id: 'u1', shopId: 'shop1', name: 'Ahmed Raza', email: 'owner@rsms.pk', password: 'Owner@123', role: 'Owner', active: true },
+    { id: 'u2', shopId: 'shop1', name: 'Bilal Khan', email: 'cashier@rsms.pk', password: 'Cashier@123', role: 'Cashier', active: true },
+  ],
+  categories: [],
+  products: [],
+};
+
+let data = null;
+
+function load() {
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      data = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+    } catch {
+      data = null;
+    }
+  }
+  if (!data) {
+    data = JSON.parse(JSON.stringify(SEED));
+    persist();
+  }
+  // Ensure every section exists even if the file is from an older version.
+  for (const key of Object.keys(SEED)) {
+    if (data[key] === undefined) data[key] = JSON.parse(JSON.stringify(SEED[key]));
+  }
+  return data;
 }
 
-// Helper to read the whole DB
-function readDB() {
-  const raw = fs.readFileSync(DB_FILE, 'utf-8');
-  return JSON.parse(raw);
-}
-
-// Helper to write the whole DB
-function writeDB(data) {
+function persist() {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// ---------- USER HANDLING ----------
-function findUserByEmail(email) {
-  const db = readDB();
-  return db.users.find(u => u.email === email);
+// Read-only snapshot for checks.
+function db() {
+  if (!data) load();
+  return data;
 }
 
-function createUser(email, passwordHash, role) {
-  const db = readDB();
-  const id = Date.now().toString(); // simple unique id
-  const user = { id, email, passwordHash, role };
-  db.users.push(user);
-  writeDB(db);
-  return user;
+// Atomic-style write: mutate the object inside the callback, then persist once.
+function transaction(fn) {
+  const result = fn(data);
+  persist();
+  return result;
 }
 
-// ---------- PRODUCT HANDLING ----------
-function getProductsByUserId(userId) {
-  const db = readDB();
-  return db.products.filter(p => p.ownerId === userId);
+function newId(prefix = 'id_') {
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-function addProduct(product) {
-  const db = readDB();
-  const newProduct = { ...product, id: Date.now().toString() };
-  db.products.push(newProduct);
-  writeDB(db);
-  return newProduct;
-}
-
-function updateProduct(productId, updates, userId) {
-  const db = readDB();
-  const idx = db.products.findIndex(p => p.id === productId && p.ownerId === userId);
-  if (idx === -1) return null;
-  db.products[idx] = { ...db.products[idx], ...updates };
-  writeDB(db);
-  return db.products[idx];
-}
-
-function deleteProduct(productId, userId) {
-  const db = readDB();
-  const before = db.products.length;
-  db.products = db.products.filter(p => !(p.id === productId && p.ownerId === userId));
-  const after = db.products.length;
-  writeDB(db);
-  return before !== after;
-}
-
-function toggleProductActive(productId, userId) {
-  const db = readDB();
-  const product = db.products.find(p => p.id === productId && p.ownerId === userId);
-  if (!product) return null;
-  product.active = !product.active;
-  writeDB(db);
-  return product;
-}
-
-// Export API
-module.exports = {
-  findUserByEmail,
-  createUser,
-  getProductsByUserId,
-  addProduct,
-  updateProduct,
-  deleteProduct,
-  toggleProductActive,
-};
+module.exports = { load, db, transaction, newId };
