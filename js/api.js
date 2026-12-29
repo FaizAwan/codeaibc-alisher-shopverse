@@ -1,5 +1,4 @@
-// Thin fetch client. Every product call goes through here, so the UI only shows
-// success after the server confirms the database write.
+// Thin fetch client for the SaaS API (auth, registration, demo, admin).
 export const API_BASE = "http://localhost:3000/api";
 const TOKEN_KEY = "rsms.token";
 
@@ -10,10 +9,11 @@ export const session = {
 };
 
 export class ApiError extends Error {
-  constructor(message, status, errors = {}) {
+  constructor(message, status, errors = {}, extra = {}) {
     super(message);
     this.status = status;
     this.errors = errors;
+    Object.assign(this, extra);
   }
 }
 
@@ -32,6 +32,8 @@ export async function api(path, { method = "GET", body } = {}) {
     throw new ApiError("Cannot reach the server. Check that the API is running (npm start in /server).", 0);
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data.errors || {});
+  if (!res.ok)
+    throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data.errors || {},
+      { upgrade: data.upgrade === true });
   return data;
 }

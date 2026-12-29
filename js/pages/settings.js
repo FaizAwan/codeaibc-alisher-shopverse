@@ -1,7 +1,7 @@
-// Settings: store profile, tax and receipt options, user management and audit log.
+// Settings: store profile, tax and receipt options, localization, user management and audit log.
 import { store } from "../store.js";
 import { auth } from "../auth.js";
-import { h, pageHead, table, badge, fmtDateTime, openModal, toast, field, input, select, toPaisa, refreshIcons } from "../ui.js";
+import { h, pageHead, table, badge, fmtDateTime, openModal, toast, field, input, select, refreshIcons, applyLocaleSettings } from "../ui.js";
 
 export function renderSettings(root) {
   const user = auth.current();
@@ -13,6 +13,7 @@ export function renderSettings(root) {
   const tabDefs = [
     { id: "store", label: "Store profile" },
     { id: "receipt", label: "Receipt & tax" },
+    { id: "locale", label: "Localization" },
     { id: "users", label: "Users" },
     { id: "audit", label: "Audit log" },
   ];
@@ -26,6 +27,7 @@ export function renderSettings(root) {
     box.innerHTML = "";
     if (state.tab === "store") box.appendChild(storeForm());
     if (state.tab === "receipt") box.appendChild(receiptForm());
+    if (state.tab === "locale") box.appendChild(localeForm());
     if (state.tab === "users") box.appendChild(usersPanel());
     if (state.tab === "audit") box.appendChild(auditPanel());
     refreshIcons();
@@ -34,6 +36,8 @@ export function renderSettings(root) {
   function saveSettingsFrom(fields, errBox) {
     try {
       store.saveSettings(fields);
+      applyLocaleSettings(store.getSettings());
+      document.getElementById("store-name").textContent = store.getSettings().storeName;
       toast("Settings saved", "success");
       errBox.textContent = "";
     } catch (e) { errBox.textContent = e.message; }
@@ -48,12 +52,11 @@ export function renderSettings(root) {
     const err = h("p", { class: "form-error", role: "alert" });
     return h("div", { class: "card" },
       h("h2", {}, "Store profile"),
-      h("div", { class: "form-grid" }, field("Store name", name), field("Address", address), field("Phone", phone), field("NTN (optional)", ntn)),
+      h("div", { class: "form-grid" }, field("Store name", name), field("Address", address), field("Phone", phone), field("NTN / Tax number (optional)", ntn)),
       err,
       h("div", { class: "form-actions" }, h("button", { class: "btn btn-primary", onclick: () => {
         if (!name.value.trim()) return (err.textContent = "Store name is required");
         saveSettingsFrom({ storeName: name.value.trim(), address: address.value.trim(), phone: phone.value.trim(), ntn: ntn.value.trim() }, err);
-        document.getElementById("store-name").textContent = name.value.trim();
       } }, "Save profile")));
   }
 
@@ -79,6 +82,45 @@ export function renderSettings(root) {
         if (!/^[A-Z]{2,6}$/.test(prefix.value.trim())) return (err.textContent = "Prefix: 2-6 capital letters");
         saveSettingsFrom({ taxRate: rate, receiptSize: size.value, invoicePrefix: prefix.value.trim(), allowNegativeStock: neg.checked }, err);
       } }, "Save settings")));
+  }
+
+  // Localization: currency, country and date format. Applied everywhere money/dates are shown.
+  function localeForm() {
+    const s = store.getSettings();
+    const CURRENCIES = [
+      { code: "PKR", symbol: "Rs.", locale: "en-PK", country: "Pakistan" },
+      { code: "USD", symbol: "$", locale: "en-US", country: "United States" },
+      { code: "EUR", symbol: "€", locale: "de-DE", country: "Germany / Eurozone" },
+      { code: "GBP", symbol: "£", locale: "en-GB", country: "United Kingdom" },
+      { code: "AED", symbol: "AED ", locale: "ar-AE", country: "United Arab Emirates" },
+      { code: "SAR", symbol: "SAR ", locale: "ar-SA", country: "Saudi Arabia" },
+      { code: "INR", symbol: "₹", locale: "en-IN", country: "India" },
+      { code: "BDT", symbol: "৳", locale: "bn-BD", country: "Bangladesh" },
+    ];
+    const currency = select(CURRENCIES.map((c) => ({ value: c.code, label: `${c.code} (${c.symbol.trim()}) — ${c.country}` })), { id: "st-currency" });
+    currency.value = s.currency || "PKR";
+    const country = input({ id: "st-country", value: s.country || "Pakistan" });
+    const format = select([
+      { value: "dd/mm/yyyy", label: "DD/MM/YYYY" },
+      { value: "mm/dd/yyyy", label: "MM/DD/YYYY" },
+      { value: "yyyy-mm-dd", label: "YYYY-MM-DD" },
+    ], { id: "st-datefmt" });
+    format.value = s.dateFormat || "dd/mm/yyyy";
+    const err = h("p", { class: "form-error", role: "alert" });
+    return h("div", { class: "card" },
+      h("h2", {}, "Localization"),
+      h("p", { class: "muted small" }, "Currency and date format apply to every screen, receipt and export. English remains the interface language."),
+      h("div", { class: "form-grid" },
+        field("Currency", currency), field("Country", country), field("Date format", format)),
+      err,
+      h("div", { class: "form-actions" }, h("button", { class: "btn btn-primary", onclick: () => {
+        const c = CURRENCIES.find((x) => x.code === currency.value);
+        if (!country.value.trim()) return (err.textContent = "Country is required");
+        saveSettingsFrom({
+          currency: c.code, currencySymbol: c.symbol, currencyLocale: c.locale,
+          country: country.value.trim(), dateFormat: format.value,
+        }, err);
+      } }, "Save localization")));
   }
 
   function usersPanel() {
@@ -131,7 +173,7 @@ export function renderSettings(root) {
     ], db.auditLog.slice(0, 200), { empty: "No activity logged yet." });
   }
 
-  root.appendChild(pageHead("Settings & Users", "Store details, receipts, tax and access control", []));
+  root.appendChild(pageHead("Settings & Users", "Store details, receipts, localization and access control", []));
   root.append(tabs, box);
   paint();
 }

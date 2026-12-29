@@ -6,43 +6,58 @@ export function refreshIcons() {
   if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
 }
 
-// Money: integer paisa in storage; formatted as "Rs. 1,25,000" (Pakistani grouping)
+// Locale (currency + date format) comes from the shop's settings and is applied
+// by app.js via applyLocaleSettings. Defaults keep the existing PKR look.
+let LOCALE = { symbol: "Rs.", locale: "en-PK", dateFormat: "dd/mm/yyyy" };
+
+export function applyLocaleSettings(s = {}) {
+  LOCALE = {
+    symbol: s.currencySymbol || "Rs.",
+    locale: s.currencyLocale || "en-PK",
+    dateFormat: s.dateFormat || "dd/mm/yyyy",
+  };
+}
+
+// Money: integer paisa in storage; formatted with the shop's currency symbol.
 export function money(paisa) {
   const sign = paisa < 0 ? "-" : "";
   const rupees = Math.round(Math.abs(paisa) / 100);
-  const s = String(rupees);
   let out;
-  if (s.length <= 3) out = s;
-  else {
-    const last3 = s.slice(-3);
-    let rest = s.slice(0, -3);
-    const parts = [];
-    while (rest.length > 2) {
-      parts.unshift(rest.slice(-2));
-      rest = rest.slice(0, -2);
-    }
-    if (rest) parts.unshift(rest);
-    out = parts.join(",") + "," + last3;
+  try {
+    out = new Intl.NumberFormat(LOCALE.locale === "en-PK" ? "en-PK" : LOCALE.locale, { maximumFractionDigits: 0 }).format(rupees);
+  } catch {
+    out = String(rupees);
   }
-  return `${sign}Rs. ${out}`;
+  return `${sign}${LOCALE.symbol} ${out}`;
 }
 
-// Convert a user-entered rupee string/number into integer paisa.
+// Convert a user-entered amount string/number into integer paisa.
 export function toPaisa(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
   return Math.round(n * 100);
 }
 
+function fmtDay(day, month, year) {
+  const f = LOCALE.dateFormat;
+  const dd = String(day).padStart(2, "0");
+  const mm = String(month).padStart(2, "0");
+  if (f === "mm/dd/yyyy") return `${mm}/${dd}/${year}`;
+  if (f === "yyyy-mm-dd") return `${year}-${mm}-${dd}`;
+  return `${dd}/${mm}/${year}`; // dd/mm/yyyy (default)
+}
+
 export function fmtDate(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
-  return d.toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" });
+  return fmtDay(d.getDate(), d.getMonth() + 1, d.getFullYear());
 }
 
 export function fmtDateTime(iso) {
   if (!iso) return "-";
-  return new Date(iso).toLocaleString("en-PK", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return `${fmtDay(d.getDate(), d.getMonth() + 1, d.getFullYear())}, ${time}`;
 }
 
 export function todayISO() {

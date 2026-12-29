@@ -16,6 +16,12 @@ const DEFAULT_SETTINGS = {
   invoicePrefix: "INV",
   allowNegativeStock: false,
   theme: "light",
+  // International support (SaaS): currency, country and date format.
+  currency: "PKR",
+  currencySymbol: "Rs.",
+  currencyLocale: "en-PK",
+  country: "Pakistan",
+  dateFormat: "dd/mm/yyyy",
 };
 
 function seed() {

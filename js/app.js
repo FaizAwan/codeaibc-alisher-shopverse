@@ -1,18 +1,21 @@
 // Entry point: boots the app, restores the session from the server, loads products, then renders.
 import { store } from "./store.js";
 import { auth } from "./auth.js";
-import { h, toast, icons, refreshIcons, money } from "./ui.js";
+import { h, toast, refreshIcons, applyLocaleSettings } from "./ui.js";
 import { renderLogin } from "./pages/login.js";
+import { renderRegister } from "./pages/register.js";
 import { routes, navItems } from "./router.js";
 
 const state = { route: "dashboard" };
 
 function applyTheme() {
-  const dark = store.getSettings().theme === "dark";
+  const s = store.getSettings();
+  const dark = s.theme === "dark";
   document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
   document.getElementById("theme-btn").innerHTML = dark
     ? '<i data-lucide="sun"></i>'
     : '<i data-lucide="moon"></i>';
+  applyLocaleSettings(s);
   refreshIcons();
 }
 
@@ -43,9 +46,32 @@ function currentRouteId() {
   return routes[id] ? id : "dashboard";
 }
 
+// Subscription expiry notice: a small theme-consistent banner above the page.
+function subscriptionBanner() {
+  const user = auth.current();
+  const shop = user?.shop;
+  if (!shop || shop.local) return null;
+  if (shop.expired) {
+    return h("div", { class: "card", style: "border-color:var(--danger);margin-bottom:1rem" },
+      h("strong", {}, "Subscription expired."),
+      h("p", { class: "muted", style: "margin:.3rem 0 0" },
+        "Your plan has ended, so the server has locked access. All your data is safe. To purchase a subscription, contact support or the Super Admin with your shop email and choose a Monthly or Yearly plan — access is restored immediately after renewal."));
+  }
+  if (shop.expiresAt) {
+    const days = Math.ceil((new Date(shop.expiresAt) - Date.now()) / 86400000);
+    if (days <= 7 && days >= 0) {
+      return h("div", { class: "card", style: "border-color:var(--warning);margin-bottom:1rem" },
+        h("strong", {}, `Your ${shop.plan === "demo" ? "demo" : "subscription"} ends in ${days} day${days === 1 ? "" : "s"}.`),
+        h("p", { class: "muted", style: "margin:.3rem 0 0" }, "Renew with a Monthly or Yearly plan to keep full access."));
+    }
+  }
+  return null;
+}
+
 export function render() {
   const user = auth.current();
   if (!user) return showLogin();
+  // Registration/demo pages render on the login screen even while signed out.
   const id = currentRouteId();
   const route = routes[id];
   if (!route.roles.includes(user.role)) {
@@ -64,6 +90,8 @@ export function render() {
   document.title = `${route.title} - RSMS`;
   const main = document.getElementById("main");
   main.innerHTML = "";
+  const banner = subscriptionBanner();
+  if (banner) main.appendChild(banner);
   try {
     route.render(main, { navigate: (r) => (location.hash = `#/${r}`), rerender: render });
   } catch (err) {
@@ -78,10 +106,18 @@ export function render() {
 function showLogin() {
   document.getElementById("app-view").hidden = true;
   document.getElementById("login-view").hidden = false;
-  renderLogin(document.getElementById("login-view"), async () => {
+  const isRegister = location.hash.startsWith("#/register");
+  const target = document.getElementById("login-view");
+  const onSuccess = async () => {
     await loadShopData();
-    if (!location.hash) location.hash = "#/dashboard";
+    location.hash = "#/dashboard";
     render();
+  };
+  if (isRegister) renderRegister(target, onSuccess);
+  else renderLogin(target, async () => {
+    // Sign-in may land on #/register from the login links; normalise first.
+    if (location.hash.startsWith("#/register")) location.hash = "#/dashboard";
+    await onSuccess();
   });
   refreshIcons();
 }
@@ -99,6 +135,7 @@ function bindShell() {
   document.getElementById("logout-btn").addEventListener("click", async () => {
     await auth.logout();
     toast("Signed out");
+    location.hash = "";
     showLogin();
   });
   document.getElementById("theme-btn").addEventListener("click", () => {
@@ -112,7 +149,14 @@ function bindShell() {
     const open = sidebar.classList.toggle("open");
     menuBtn.setAttribute("aria-expanded", String(open));
   });
-  window.addEventListener("hashchange", render);
+  window.addEventListener("hashchange", () => {
+    // Signed-out users can move between login and register screens.
+    if (!auth.current() && (location.hash.startsWith("#/register") || location.hash.startsWith("#/login"))) {
+      showLogin();
+      return;
+    }
+    render();
+  });
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && auth.current()) {
       e.preventDefault();

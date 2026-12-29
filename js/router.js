@@ -10,6 +10,7 @@ import { renderKhata } from "./pages/khata.js";
 import { renderExpenses } from "./pages/expenses.js";
 import { renderReports } from "./pages/reports.js";
 import { renderSettings } from "./pages/settings.js";
+import { renderAdmin } from "./pages/admin.js";
 
 const ALL = ["Owner", "Manager", "Cashier", "Accountant"];
 const MANAGE = ["Owner", "Manager", "Accountant"];
@@ -28,6 +29,7 @@ export const routes = {
   expenses: { title: "Expenses", roles: MANAGE, render: renderExpenses },
   reports: { title: "Reports & P&L", roles: MANAGE, render: renderReports },
   settings: { title: "Settings", roles: ["Owner", "Manager"], render: renderSettings },
+  admin: { title: "Super Admin", roles: ["superadmin"], render: renderAdmin },
 };
 
 // Sidebar grouping. Entries are filtered by role in app.js.
@@ -44,4 +46,5 @@ export const navItems = [
   { id: "expenses", label: "Expenses", icon: "wallet", group: "Finance", roles: MANAGE },
   { id: "reports", label: "Reports & P&L", icon: "bar-chart-3", group: "Finance", roles: MANAGE },
   { id: "settings", label: "Settings & Users", icon: "settings", group: "Admin", roles: ["Owner", "Manager"] },
+  { id: "admin", label: "Super Admin", icon: "shield", group: "Admin", roles: ["superadmin"] },
 ];

@@ -1,15 +1,18 @@
 {
   "name": "rsms-server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "RSMS API: shop-scoped products stored in a persistent database file",
+  "description": "RSMS SaaS API: multi-tenant shops, subscriptions and super admin on PostgreSQL",
+  "type": "module",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js"
   },
   "dependencies": {
+    "bcrypt": "5.1.1",
     "cors": "2.8.5",
-    "express": "4.19.2"
+    "express": "4.19.2",
+    "pg": "8.11.5"
   }
 }

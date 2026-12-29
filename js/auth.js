@@ -74,6 +74,32 @@ export const auth = {
     }
   },
 
+  // Shop owner registration (server mode). Returns {ok, user} or {ok:false, error, errors}.
+  async register(data) {
+    try {
+      const { token, user } = await api("/auth/register", { method: "POST", body: data });
+      session.setToken(token);
+      cachedUser = user;
+      return { ok: true, user };
+    } catch (err) {
+      if (err instanceof ApiError)
+        return { ok: false, error: err.message, errors: err.errors || {}, offline: err.status === 0 };
+      return { ok: false, error: "Registration failed" };
+    }
+  },
+
+  // 14-day demo account with sample data, identical features to a paid account.
+  async startDemo() {
+    try {
+      const { token, user, days } = await api("/auth/demo", { method: "POST" });
+      session.setToken(token);
+      cachedUser = user;
+      return { ok: true, user, days };
+    } catch (err) {
+      return { ok: false, error: err instanceof ApiError ? err.message : "Could not start the demo", offline: err instanceof ApiError && err.status === 0 };
+    }
+  },
+
   async logout() {
     if (session.getToken() !== LOCAL_TOKEN) {
       try { await api("/auth/logout", { method: "POST" }); } catch { /* token may already be gone */ }

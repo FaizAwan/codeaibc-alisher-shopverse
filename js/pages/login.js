@@ -1,4 +1,5 @@
 // Login screen: validates input, shows inline errors, calls auth.login (async, server-backed).
+// Adds "Create shop account" and "Try free demo" links in the same muted style.
 import { auth } from "../auth.js";
 import { h, toast } from "../ui.js";
 
@@ -63,6 +64,8 @@ export function renderLogin(root, onSuccess) {
         h("div", {}, h("h1", {}, "RSMS"), h("p", { class: "muted" }, "Retail Shop Management System"))
       ),
       form,
+      h("p", { class: "muted small", style: "text-align:center" },
+        "New here? ", h("a", { href: "#/register" }, "Create a shop account"), " or ", h("a", { href: "#/register?demo=1" }, "try the free 14-day demo")),
       h("p", { class: "muted small" }, "Demo: owner@rsms.pk / Owner@123 · cashier@rsms.pk / Cashier@123")
     )
   );
