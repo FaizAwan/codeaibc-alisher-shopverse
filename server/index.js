@@ -1,47 +1,37 @@
-import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
-import { db } from './db.js';
-import authRoutes from './routes/auth.js';
-import shopRoutes from './routes/shop.js';
-import { ensureSuperAdmin } from './db.js';
-import morgan from 'morgan';
-
-dotenv.config();
+import express from "express";
+import cors from "cors";
+import db from "./db.js";
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3000; // use env var in production
+const HOST = "0.0.0.0"; // bind to all interfaces so external requests work
 
 // Middleware
-app.use(cors({
-  origin: '*', // allow all origins for preview, adjust in production
-  credentials: true,
-}));
+app.use(cors({ origin: "*", credentials: true }));
 app.use(express.json());
-app.use(morgan('dev'));
 
-// Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/shop', shopRoutes);
-
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
+// Simple health check
+app.get("/api/health", (req, res) => {
+  res.json({ status: "ok", timestamp: Date.now() });
 });
 
+// Import routes (login, register, demo, etc.)
+import authRoutes from "./routes/auth.js";
+app.use("/api", authRoutes);
+
+// Start server after DB connection is verified
 async function startServer() {
   try {
-    await db.connect();
-    await ensureSuperAdmin(); // create super admin if missing
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`🚀 Server listening on http://0.0.0.0:${PORT}`);
+    await db.connect(); // will throw on failure
+    app.listen(PORT, HOST, () => {
+      console.log(`🚀 Server running at http://${HOST}:${PORT}`);
     });
   } catch (err) {
-    console.error('❌ Failed to start server:', err);
+    console.error("❌ Failed to start server – database connection error:", err);
     process.exit(1);
   }
 }
 
 startServer();
 
-export default app;
+export default app; // useful for testing
