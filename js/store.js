@@ -1,175 +1,107 @@
 /**
- * Store module – a simple wrapper around localStorage that mimics a tiny DB.
- * It loads data from localStorage (or initializes it on first run) and
- * provides getters/setters for the main collections used by the app.
+ * Simple client‑side store that persists data in `localStorage`.
+ * It loads the whole application state from `localStorage` on first use,
+ * provides helper methods to read/write the store, and ensures that default
+ * demo products are only inserted once (first‑time setup).
  *
- * Collections:
- * - users
- * - products
- * - parties
- * - sales
- * - purchases
- * - expenses
- * - khata (customer ledger)
- *
- * The store is persisted on every write, so data survives page refresh,
- * logout/login and browser restarts.
- *
- * NOTE: This store is the only persistence layer in the live preview.
- * In a real deployment you would replace it with proper API calls to a
- * backend database (PostgreSQL, MySQL, etc.).
+ * The store shape (relevant parts):
+ * {
+ *   initialized: true,          // flag set after first‑time seed runs
+ *   products: [ { id, name, price, ... }, ... ],
+ *   users: [ { id, username, role, ... }, ... ],
+ *   // ...other collections
+ * }
  */
 
-const Store = (() => {
-  const STORAGE_KEY = "rsms_store";
+const STORAGE_KEY = "rsms_store";
 
-  // Default demo data – ONLY inserted on first run.
-  const DEFAULT_DATA = {
-    users: [
-      {
-        id: 1,
-        username: "admin",
-        passwordHash: "admin", // In real app use proper hashing
-        role: "admin",
-      },
-    ],
-    products: [
-      // NOTE: These demo products are inserted ONLY once.
-      // If you need initial products, add them here.
-      // Example:
-      // { id: 1, name: "Demo Product", price: 10, stock: 100 }
-    ],
-    parties: [],
-    sales: [],
-    purchases: [],
-    expenses: [],
-    khata: [], // customer ledger entries
-    settings: {
-      appInitialized: false, // flag to avoid re‑inserting demo data
-    },
-  };
-
-  // Load existing data or initialise with defaults
-  function loadStore() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        // Ensure the flag exists
-        if (!parsed.settings) parsed.settings = { appInitialized: false };
-        return parsed;
-      } catch (e) {
-        console.error("Failed to parse store, resetting:", e);
-        localStorage.removeItem(STORAGE_KEY);
-      }
-    }
-    // First time – store defaults
-    const initStore = { ...DEFAULT_DATA };
-    saveStore(initStore);
-    return initStore;
-  }
-
-  // Persist the whole store object
-  function saveStore(data) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }
-
-  // Internal mutable state
-  const state = loadStore();
-
-  // Insert demo data only once (first login after fresh install)
-  function ensureDemoData() {
-    if (!state.settings.appInitialized) {
-      // Insert any required demo products here if needed in the future
-      // Example:
-      // state.products.push({ id: 1, name: "Sample Item", price: 5, stock: 50 });
-      state.settings.appInitialized = true;
-      saveStore(state);
+/**
+ * Returns the raw store object from localStorage.
+ * If none exists, creates an empty skeleton.
+ */
+function loadStore() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw) {
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      console.error("Corrupt store data, resetting:", e);
     }
   }
+  return { initialized: false, products: [], users: [] };
+}
 
-  // Public API
-  return {
-    // Call once after login to guarantee demo data is present only once
-    init: () => {
-      ensureDemoData();
-    },
+/**
+ * Persists the given store object back to localStorage.
+ * @param {object} store
+ */
+function saveStore(store) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+}
 
-    // Generic getters
-    getUsers: () => state.users,
-    getProducts: () => state.products,
-    getParties: () => state.parties,
-    getSales: () => state.sales,
-    getPurchases: () => state.purchases,
-    getExpenses: () => state.expenses,
-    getKhata: () => state.khata,
+/**
+ * Returns the current store (read‑only). Use `updateStore` to modify.
+ */
+export function getStore() {
+  return loadStore();
+}
 
-    // CRUD for products
-    addProduct: (product) => {
-      product.id = Date.now(); // simple unique id
-      state.products.push(product);
-      saveStore(state);
-      return product;
-    },
+/**
+ * Updates the store via a callback and saves it.
+ * The callback receives a mutable draft of the store.
+ * @param {function(object):void} updater
+ */
+export function updateStore(updater) {
+  const store = loadStore();
+  updater(store);
+  saveStore(store);
+}
 
-    updateProduct: (updated) => {
-      const idx = state.products.findIndex((p) => p.id === updated.id);
-      if (idx >= 0) {
-        state.products[idx] = { ...state.products[idx], ...updated };
-        saveStore(state);
-        return true;
-      }
-      return false;
-    },
+/**
+ * First‑time seed logic.
+ * If `store.initialized` is false, we insert a small set of demo products
+ * and then mark the store as initialized so they are not recreated on
+ * subsequent logins or page reloads.
+ */
+export function seedIfNeeded() {
+  const store = loadStore();
+  if (!store.initialized) {
+    // Demo products – these can be removed by the user permanently.
+    const demoProducts = [
+      { id: generateId(), name: "Demo Pen", price: 1.5, category: "Stationery", stock: 100 },
+      { id: generateId(), name: "Demo Notebook", price: 3.0, category: "Stationery", stock: 80 },
+      { id: generateId(), name: "Demo Coffee Mug", price: 5.0, category: "Kitchenware", stock: 50 },
+      { id: generateId(), name: "Demo USB Cable", price: 2.5, category: "Electronics", stock: 120 },
+      { id: generateId(), name: "Demo Water Bottle", price: 4.0, category: "Sports", stock: 70 },
+    ];
+    store.products.push(...demoProducts);
+    store.initialized = true;
+    saveStore(store);
+    console.info("Demo products seeded.");
+  }
+}
 
-    deleteProduct: (productId) => {
-      const initialLen = state.products.length;
-      state.products = state.products.filter((p) => p.id !== productId);
-      // Also remove any related ledger entries to keep data consistent
-      state.sales = state.sales.filter((s) => s.productId !== productId);
-      state.purchases = state.purchases.filter((p) => p.productId !== productId);
-      saveStore(state);
-      return state.products.length < initialLen;
-    },
+/**
+ * Simple incremental ID generator (non‑secure, fine for demo/local storage).
+ */
+function generateId() {
+  // Use current timestamp + random to avoid collisions.
+  return `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+}
 
-    // CRUD for parties (customers/suppliers)
-    addParty: (party) => {
-      party.id = Date.now();
-      state.parties.push(party);
-      saveStore(state);
-      return party;
-    },
-
-    updateParty: (updated) => {
-      const idx = state.parties.findIndex((p) => p.id === updated.id);
-      if (idx >= 0) {
-        state.parties[idx] = { ...state.parties[idx], ...updated };
-        saveStore(state);
-        return true;
-      }
-      return false;
-    },
-
-    deleteParty: (partyId) => {
-      const initialLen = state.parties.length;
-      state.parties = state.parties.filter((p) => p.id !== partyId);
-      // Remove associated khata entries
-      state.khata = state.khata.filter((k) => k.partyId !== partyId);
-      saveStore(state);
-      return state.parties.length < initialLen;
-    },
-
-    // Generic save for other collections (used by sales, purchases, etc.)
-    save: () => {
-      saveStore(state);
-    },
-
-    // Direct access for advanced usage (read‑only)
-    _raw: () => JSON.parse(JSON.stringify(state)),
-  };
-})();
-
-// Initialise store when the script loads (so demo data is only added once)
-Store.init();
-
-export default Store;
+/**
+ * Helper to permanently delete a product by its ID.
+ * Returns true if a product was removed, false otherwise.
+ * @param {string} productId
+ */
+export function deleteProduct(productId) {
+  let removed = false;
+  updateStore((store) => {
+    const index = store.products.findIndex((p) => p.id === productId);
+    if (index !== -1) {
+      store.products.splice(index, 1);
+      removed = true;
+    }
+  });
+  return removed;
+}
