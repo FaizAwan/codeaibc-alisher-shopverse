@@ -1,153 +1,175 @@
 /**
- * Central store for the client‑side application.
- * Data is persisted in `localStorage` so it survives page reloads,
- * logout/login and even browser restarts.
+ * Store module – a simple wrapper around localStorage that mimics a tiny DB.
+ * It loads data from localStorage (or initializes it on first run) and
+ * provides getters/setters for the main collections used by the app.
  *
- * The store is initialized once on first load.  If no data exists,
- * a small demo catalogue of products is inserted **only once**.
- * An `appInitialized` flag is saved in localStorage to prevent the
- * demo data from being re‑added on every login.
+ * Collections:
+ * - users
+ * - products
+ * - parties
+ * - sales
+ * - purchases
+ * - expenses
+ * - khata (customer ledger)
  *
- * All CRUD operations should go through the server API so that the
- * backend (Node/Express) stays the single source of truth.  The
- * store only mirrors what the backend returns.
+ * The store is persisted on every write, so data survives page refresh,
+ * logout/login and browser restarts.
+ *
+ * NOTE: This store is the only persistence layer in the live preview.
+ * In a real deployment you would replace it with proper API calls to a
+ * backend database (PostgreSQL, MySQL, etc.).
  */
-const Store = (() => {
-  const STORAGE_KEY = 'rsms_store';
-  const INIT_FLAG_KEY = 'rsms_app_initialized';
 
-  // Load the whole store object from localStorage, or create a fresh one.
-  function load() {
+const Store = (() => {
+  const STORAGE_KEY = "rsms_store";
+
+  // Default demo data – ONLY inserted on first run.
+  const DEFAULT_DATA = {
+    users: [
+      {
+        id: 1,
+        username: "admin",
+        passwordHash: "admin", // In real app use proper hashing
+        role: "admin",
+      },
+    ],
+    products: [
+      // NOTE: These demo products are inserted ONLY once.
+      // If you need initial products, add them here.
+      // Example:
+      // { id: 1, name: "Demo Product", price: 10, stock: 100 }
+    ],
+    parties: [],
+    sales: [],
+    purchases: [],
+    expenses: [],
+    khata: [], // customer ledger entries
+    settings: {
+      appInitialized: false, // flag to avoid re‑inserting demo data
+    },
+  };
+
+  // Load existing data or initialise with defaults
+  function loadStore() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       try {
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        // Ensure the flag exists
+        if (!parsed.settings) parsed.settings = { appInitialized: false };
+        return parsed;
       } catch (e) {
-        console.error('Failed to parse store JSON, resetting.', e);
+        console.error("Failed to parse store, resetting:", e);
         localStorage.removeItem(STORAGE_KEY);
       }
     }
-    return { users: [], products: [], customers: [], transactions: [] };
+    // First time – store defaults
+    const initStore = { ...DEFAULT_DATA };
+    saveStore(initStore);
+    return initStore;
   }
 
-  // Persist the current store back to localStorage.
-  function save(state) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  // Persist the whole store object
+  function saveStore(data) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   }
 
-  // Insert demo products only once – on the very first run of the app.
-  function maybeInsertDemoProducts(state) {
-    const alreadyInit = localStorage.getItem(INIT_FLAG_KEY);
-    if (alreadyInit) return; // demo data already added earlier
+  // Internal mutable state
+  const state = loadStore();
 
-    // ---- DEMO PRODUCTS (the 5 that were re‑appearing) ----
-    const demoProducts = [
-      {
-        id: crypto.randomUUID(),
-        name: 'Demo Product 1',
-        sku: 'DP-001',
-        price: 10.0,
-        stock: 100,
-        category: 'Demo',
-        description: 'First demo product',
-      },
-      {
-        id: crypto.randomUUID(),
-        name: 'Demo Product 2',
-        sku: 'DP-002',
-        price: 15.5,
-        stock: 80,
-        category: 'Demo',
-        description: 'Second demo product',
-      },
-      {
-        id: crypto.randomUUID(),
-        name: 'Demo Product 3',
-        sku: 'DP-003',
-        price: 7.25,
-        stock: 150,
-        category: 'Demo',
-        description: 'Third demo product',
-      },
-      {
-        id: crypto.randomUUID(),
-        name: 'Demo Product 4',
-        sku: 'DP-004',
-        price: 12.0,
-        stock: 60,
-        category: 'Demo',
-        description: 'Fourth demo product',
-      },
-      {
-        id: crypto.randomUUID(),
-        name: 'Demo Product 5',
-        sku: 'DP-005',
-        price: 20.0,
-        stock: 30,
-        category: 'Demo',
-        description: 'Fifth demo product',
-      },
-    ];
-    // Append to any existing products
-    state.products = state.products.concat(demoProducts);
-    // Mark that the demo data has been seeded.
-    localStorage.setItem(INIT_FLAG_KEY, 'true');
+  // Insert demo data only once (first login after fresh install)
+  function ensureDemoData() {
+    if (!state.settings.appInitialized) {
+      // Insert any required demo products here if needed in the future
+      // Example:
+      // state.products.push({ id: 1, name: "Sample Item", price: 5, stock: 50 });
+      state.settings.appInitialized = true;
+      saveStore(state);
+    }
   }
 
-  // Public API ----------------------------------------------------
-  const state = load();
-  maybeInsertDemoProducts(state); // ensure demo data only once
-  save(state); // make sure the store is written back after possible seeding
-
+  // Public API
   return {
-    /** Get a shallow copy of the entire store (read‑only). */
-    getAll() {
-      return JSON.parse(JSON.stringify(state));
+    // Call once after login to guarantee demo data is present only once
+    init: () => {
+      ensureDemoData();
     },
 
-    /** Get only the products array. */
-    getProducts() {
-      return state.products.map(p => ({ ...p }));
+    // Generic getters
+    getUsers: () => state.users,
+    getProducts: () => state.products,
+    getParties: () => state.parties,
+    getSales: () => state.sales,
+    getPurchases: () => state.purchases,
+    getExpenses: () => state.expenses,
+    getKhata: () => state.khata,
+
+    // CRUD for products
+    addProduct: (product) => {
+      product.id = Date.now(); // simple unique id
+      state.products.push(product);
+      saveStore(state);
+      return product;
     },
 
-    /** Replace the whole products array (used after a fetch from server). */
-    setProducts(products) {
-      state.products = products.map(p => ({ ...p }));
-      save(state);
-    },
-
-    /** Add a new product (called after a successful POST to the server). */
-    addProduct(product) {
-      state.products.push({ ...product });
-      save(state);
-    },
-
-    /** Update an existing product by id. */
-    updateProduct(updated) {
-      const idx = state.products.findIndex(p => p.id === updated.id);
-      if (idx !== -1) {
-        state.products[idx] = { ...updated };
-        save(state);
-      }
-    },
-
-    /** Permanently delete a product by id. */
-    deleteProduct(id) {
-      const before = state.products.length;
-      state.products = state.products.filter(p => p.id !== id);
-      if (state.products.length !== before) {
-        save(state);
+    updateProduct: (updated) => {
+      const idx = state.products.findIndex((p) => p.id === updated.id);
+      if (idx >= 0) {
+        state.products[idx] = { ...state.products[idx], ...updated };
+        saveStore(state);
         return true;
       }
       return false;
     },
 
-    /** Utility to clear everything – used only in dev / test environments. */
-    clearAll() {
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(INIT_FLAG_KEY);
+    deleteProduct: (productId) => {
+      const initialLen = state.products.length;
+      state.products = state.products.filter((p) => p.id !== productId);
+      // Also remove any related ledger entries to keep data consistent
+      state.sales = state.sales.filter((s) => s.productId !== productId);
+      state.purchases = state.purchases.filter((p) => p.productId !== productId);
+      saveStore(state);
+      return state.products.length < initialLen;
     },
+
+    // CRUD for parties (customers/suppliers)
+    addParty: (party) => {
+      party.id = Date.now();
+      state.parties.push(party);
+      saveStore(state);
+      return party;
+    },
+
+    updateParty: (updated) => {
+      const idx = state.parties.findIndex((p) => p.id === updated.id);
+      if (idx >= 0) {
+        state.parties[idx] = { ...state.parties[idx], ...updated };
+        saveStore(state);
+        return true;
+      }
+      return false;
+    },
+
+    deleteParty: (partyId) => {
+      const initialLen = state.parties.length;
+      state.parties = state.parties.filter((p) => p.id !== partyId);
+      // Remove associated khata entries
+      state.khata = state.khata.filter((k) => k.partyId !== partyId);
+      saveStore(state);
+      return state.parties.length < initialLen;
+    },
+
+    // Generic save for other collections (used by sales, purchases, etc.)
+    save: () => {
+      saveStore(state);
+    },
+
+    // Direct access for advanced usage (read‑only)
+    _raw: () => JSON.parse(JSON.stringify(state)),
   };
 })();
+
+// Initialise store when the script loads (so demo data is only added once)
+Store.init();
 
 export default Store;
