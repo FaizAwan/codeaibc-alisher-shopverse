@@ -2,12 +2,17 @@ import { renderLogin } from "./pages/login.js";
 import { router } from "./router.js";
 import { auth } from "./auth.js";
 import { h } from "./ui.js";
+import { initPWA, initInstallButton } from "./pwa.js";
 
 // Initialize Lucide icons when DOM is ready
 document.addEventListener("DOMContentLoaded", () => {
   if (typeof lucide !== "undefined") {
     lucide.createIcons();
   }
+
+  // PWA: register service worker + wire the Install App button
+  initPWA();
+  initInstallButton("#install-btn");
 
   // Simple state manager
   let currentUser = null;

@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="RSMS - Retail Shop Management System: POS, inventory, Udhaar and Khata, purchases and profit reports." />
   <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0f766e" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+  <link rel="apple-touch-icon" href="assets/icon.svg" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="RSMS" />
   <title>RSMS - Retail Shop Management</title>
   <link rel="stylesheet" href="css/style.css" />
   <script src="https://unpkg.com/lucide@0.441.0/dist/umd/lucide.min.js" defer></script>
@@ -40,6 +47,9 @@
         <button class="btn btn-ghost icon-only" id="menu-btn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><i data-lucide="menu"></i></button>
         <nav class="breadcrumbs" aria-label="Breadcrumb"><span id="crumb"></span></nav>
         <div class="topbar-actions">
+          <button class="btn btn-primary btn-sm" id="install-btn" hidden>
+            <i data-lucide="monitor-down"></i> Install App
+          </button>
           <button class="btn btn-ghost icon-only" id="theme-btn" aria-label="Toggle dark theme"><i data-lucide="moon"></i></button>
         </div>
       </header>
