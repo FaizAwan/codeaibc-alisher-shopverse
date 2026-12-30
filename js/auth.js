@@ -1,53 +1,28 @@
-import { api, ApiError } from "./api.js";
-
 /**
- * Simple auth client.
- * In a real deployment it talks to the backend; for this static demo it
- * stores a fake user in localStorage.
+ * Demo authentication – stores a single user object in localStorage.
+ * In a real app this would call the backend.
  */
+
 export const auth = {
-  async login(email, password) {
-    try {
-      // Try real API first; if it fails (e.g., no backend) fall back to demo mode
-      const res = await api("/auth/login", {
-        method: "POST",
-        body: { email, password },
-      });
-      // Expect { user, token }
-      localStorage.setItem("rsms_user", JSON.stringify(res.user));
-      return { ok: true, user: res.user };
-    } catch (e) {
-      if (e instanceof ApiError) {
-        // If server returns 401, show its message
-        if (e.status === 401) {
-          return { ok: false, error: e.message };
-        }
-        // Otherwise, fallback to demo credentials
-        if (email === "demo@example.com" && password === "demo123") {
-          const demoUser = {
-            id: "demo",
-            name: "Demo User",
-            email,
-            role: "owner",
-            storeName: "Demo Shop",
-          };
-          localStorage.setItem("rsms_user", JSON.stringify(demoUser));
-          return { ok: true, user: demoUser };
-        }
-        return { ok: false, error: e.message };
-      }
-      return { ok: false, error: "Network error" };
-    }
+  login(credentials) {
+    // Simulate successful login
+    const dummyUser = {
+      name: credentials.username || "Demo User",
+      role: "Owner",
+      storeName: "Demo Shop",
+    };
+    localStorage.setItem("rsms_user", JSON.stringify(dummyUser));
+    return Promise.resolve(dummyUser);
   },
 
-  async logout() {
-    // In a real app you'd inform the server; here we just clear storage
+  logout() {
+    // Clear stored user
     localStorage.removeItem("rsms_user");
-    return { ok: true };
+    return Promise.resolve();
   },
 
   getCurrentUser() {
-    const data = localStorage.getItem("rsms_user");
-    return data ? JSON.parse(data) : null;
+    const stored = localStorage.getItem("rsms_user");
+    return stored ? JSON.parse(stored) : null;
   },
 };

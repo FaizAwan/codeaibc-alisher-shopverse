@@ -1,81 +1,42 @@
-import { renderDashboard } from "./pages/dashboard.js";
-import { renderPos } from "./pages/pos.js";
-import { renderProducts } from "./pages/products.js";
-import { renderParties } from "./pages/parties.js";
-import { renderPurchases } from "./pages/purchases.js";
-import { renderSales } from "./pages/sales.js";
-import { renderKhata } from "./pages/khata.js";
-import { renderExpenses } from "./pages/expenses.js";
-import { renderReports } from "./pages/reports.js";
-import { renderSettings } from "./pages/settings.js";
-import { renderStock } from "./pages/stock.js";
-import { renderAdmin } from "./pages/admin.js";
-import { renderRegister } from "./pages/register.js";
-
 /**
- * Very small client‑side router based on hash changes.
- * Each route renders its component into the <main id="main"> element.
+ * Very simple client‑side router using hash changes.
+ * Each page module exports a `render(root)` function.
  */
-export function router() {
-  const main = document.getElementById("main");
 
-  function render(route) {
-    main.innerHTML = "";
-    switch (route) {
-      case "":
-      case "dashboard":
-        renderDashboard(main);
-        break;
-      case "pos":
-        renderPos(main);
-        break;
-      case "products":
-        renderProducts(main);
-        break;
-      case "parties":
-        renderParties(main);
-        break;
-      case "purchases":
-        renderPurchases(main);
-        break;
-      case "sales":
-        renderSales(main);
-        break;
-      case "khata":
-        renderKhata(main);
-        break;
-      case "expenses":
-        renderExpenses(main);
-        break;
-      case "reports":
-        renderReports(main);
-        break;
-      case "settings":
-        renderSettings(main);
-        break;
-      case "stock":
-        renderStock(main);
-        break;
-      case "admin":
-        renderAdmin(main);
-        break;
-      case "register":
-        renderRegister(main);
-        break;
-      default:
-        main.textContent = "Page not found";
-    }
-    // Update breadcrumb (very simple)
-    const crumb = document.getElementById("crumb");
-    crumb.textContent = route || "dashboard";
+export function router() {
+  const routes = {
+    "#/dashboard": () => import("./pages/dashboard.js"),
+    "#/pos": () => import("./pages/pos.js"),
+    "#/products": () => import("./pages/products.js"),
+    "#/sales": () => import("./pages/sales.js"),
+    "#/purchases": () => import("./pages/purchases.js"),
+    "#/expenses": () => import("./pages/expenses.js"),
+    "#/khata": () => import("./pages/khata.js"),
+    "#/reports": () => import("./pages/reports.js"),
+    "#/settings": () => import("./pages/settings.js"),
+    "#/admin": () => import("./pages/admin.js"),
+    "#/parties": () => import("./pages/parties.js"),
+    "#/register": () => import("./pages/register.js"),
+    // default route
+    "default": () => import("./pages/dashboard.js"),
+  };
+
+  function loadRoute() {
+    const hash = location.hash || "#/dashboard";
+    const loader = routes[hash] || routes["default"];
+    loader().then((mod) => {
+      const main = document.getElementById("main");
+      if (main) {
+        main.innerHTML = "";
+        if (mod && typeof mod.render === "function") {
+          mod.render(main);
+        }
+      }
+    }).catch((err) => {
+      console.error("Routing error:", err);
+    });
   }
 
-  window.addEventListener("hashchange", () => {
-    const route = location.hash.replace(/^#\/?/, "");
-    render(route);
-  });
-
-  // Initial render
-  const initialRoute = location.hash.replace(/^#\/?/, "");
-  render(initialRoute);
+  window.addEventListener("hashchange", loadRoute);
+  loadRoute();
 }
