@@ -38,28 +38,45 @@
             <span class="muted small" id="user-role"></span>
           </div>
         </div>
-        <button class="btn btn-ghost btn-block" id="logout-btn"><i data-lucide="log-out"></i> Logout</button>
       </div>
     </aside>
 
-    <div class="content-wrap">
-      <header class="topbar">
-        <button class="btn btn-ghost icon-only" id="menu-btn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><i data-lucide="menu"></i></button>
-        <nav class="breadcrumbs" aria-label="Breadcrumb"><span id="crumb"></span></nav>
-        <div class="topbar-actions">
-          <button class="btn btn-primary btn-sm" id="install-btn" hidden>
-            <i data-lucide="monitor-down"></i> Install App
-          </button>
-          <button class="btn btn-ghost icon-only" id="theme-btn" aria-label="Toggle dark theme"><i data-lucide="moon"></i></button>
+    <main id="main" tabindex="-1">
+      <header class="header">
+        <h1 id="page-title">Dashboard</h1>
+        <div class="header-actions">
+          <button id="notifications-btn" aria-label="Notifications"><i data-lucide="bell"></i></button>
+          <button id="settings-btn" aria-label="Settings"><i data-lucide="settings"></i></button>
+          <button id="logout-btn" aria-label="Logout"><i data-lucide="log-out"></i></button>
         </div>
       </header>
-      <main id="main" class="main" tabindex="-1"></main>
-    </div>
+
+      <section id="content" class="content"></section>
+    </main>
   </div>
 
-  <div id="toasts" class="toasts" aria-live="polite"></div>
-  <div id="modal-root"></div>
-
-  <script type="module" src="js/app.js"></script>
+  <!-- Scripts -->
+  <script src="js/app.js" defer></script>
+  <script src="js/store.js" defer></script>
+  <script src="js/router.js" defer></script>
+  <script src="js/ui.js" defer></script>
+  <script src="js/auth.js" defer></script>
+  <script src="js/api.js" defer></script>
+  <script src="js/pages/dashboard.js" defer></script>
+  <script src="js/pages/login.js" defer></script>
+  <script src="js/pages/register.js" defer></script>
+  <script src="js/pages/pos.js" defer></script>
+  <script src="js/pages/expenses.js" defer></script>
+  <script src="js/pages/stock.js" defer></script>
+  <script src="js/pages/products.js" defer></script>
+  <script src="js/pages/purchases.js" defer></script>
+  <script src="js/pages/sales.js" defer></script>
+  <script src="js/pages/khata.js" defer></script>
+  <script src="js/pages/parties.js" defer></script>
+  <script src="js/pages/reports.js" defer></script>
+  <script src="js/pages/settings.js" defer></script>
+  <script src="js/pages/admin.js" defer></script>
+  <script src="js/pwa.js" defer></script>
+  <script src="sw.js" defer></script>
 </body>
 </html>
