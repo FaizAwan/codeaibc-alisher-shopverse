@@ -1,86 +1,66 @@
-/**
- * Minimal Express API for RSMS.
- * Provides authentication (handled elsewhere) and CRUD for products.
- * Data persistence is simulated with a JSON file (`data/store.json`) that
- * mirrors the client‑side `localStorage` structure for the live preview.
- */
+const express = require('express');
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const { createUserWithTrial, getUserById } = require('./db');
+require('dotenv').config();
 
-const express = require("express");
-const path = require("path");
-const fs = require("fs");
 const app = express();
-
 app.use(express.json());
-app.use(express.static(path.join(__dirname, ".."))); // serve static front‑end
 
-const STORE_PATH = path.join(__dirname, "store.json");
+const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 
-// ---------- Helper functions ----------
-function loadStore() {
-  if (fs.existsSync(STORE_PATH)) {
-    try {
-      return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
-    } catch (e) {
-      console.error("Failed to parse store.json, resetting:", e);
-    }
+// ---------- REGISTER ----------
+app.post('/api/register', async (req, res) => {
+  try {
+    const { username, email, password } = req.body;
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = await createUserWithTrial({ username, email, passwordHash });
+    const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '7d' });
+    res.json({ token, user });
+  } catch (err) {
+    console.error('Register error:', err);
+    res.status(500).json({ error: 'Registration failed' });
   }
-  return { products: [] };
-}
-
-function saveStore(store) {
-  fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), "utf8");
-}
-
-// ---------- Seed demo products (run once) ----------
-function seedDemoProducts() {
-  const store = loadStore();
-  if (!store._seeded) {
-    store.products = [
-      { id: "demo-1", name: "Demo Pen", price: 1.5, category: "Stationery", stock: 100 },
-      { id: "demo-2", name: "Demo Notebook", price: 3.0, category: "Stationery", stock: 80 },
-      { id: "demo-3", name: "Demo Coffee Mug", price: 5.0, category: "Kitchenware", stock: 50 },
-      { id: "demo-4", name: "Demo USB Cable", price: 2.5, category: "Electronics", stock: 120 },
-      { id: "demo-5", name: "Demo Water Bottle", price: 4.0, category: "Sports", stock: 70 },
-    ];
-    store._seeded = true;
-    saveStore(store);
-    console.info("Demo products seeded on server.");
-  }
-}
-seedDemoProducts();
-
-// ---------- API routes ----------
-const apiRouter = express.Router();
-
-// GET all products
-apiRouter.get("/products", (req, res) => {
-  const store = loadStore();
-  res.json(store.products);
 });
 
-// DELETE a product permanently
-apiRouter.delete("/products/:id", (req, res) => {
-  const productId = req.params.id;
-  const store = loadStore();
-  const index = store.products.findIndex((p) => p.id === productId);
-  if (index === -1) {
-    return res.status(404).json({ message: "Product not found" });
+// ---------- LOGIN ----------
+app.post('/api/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const { rows } = await require('./db').pool.query(
+      `SELECT * FROM users WHERE email = $1`,
+      [email]
+    );
+    if (rows.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+
+    const user = rows[0];
+    const match = await bcrypt.compare(password, user.password_hash);
+    if (!match) return res.status(401).json({ error: 'Invalid credentials' });
+
+    // Refresh trial status before issuing token
+    const refreshedUser = await getUserById(user.id);
+    const token = jwt.sign({ id: refreshedUser.id }, JWT_SECRET, { expiresIn: '7d' });
+    res.json({ token, user: refreshedUser });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Login failed' });
   }
-  store.products.splice(index, 1);
-  saveStore(store);
-  res.json({ message: "Product deleted successfully" });
 });
 
-// (Other CRUD routes would go here – omitted for brevity)
-
-app.use("/api", apiRouter);
-
-// Fallback to index.html for SPA routes
-app.get("*", (req, res) => {
-  res.sendFile(path.join(__dirname, "..", "index.html"));
+// ---------- PROTECTED ROUTE EXAMPLE ----------
+app.get('/api/me', async (req, res) => {
+  const auth = req.headers.authorization;
+  if (!auth) return res.status(401).json({ error: 'No token' });
+  const token = auth.split(' ')[1];
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    const user = await getUserById(payload.id);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    res.json({ user });
+  } catch (e) {
+    res.status(401).json({ error: 'Invalid token' });
+  }
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`RSMS server listening on port ${PORT}`);
-});
+app.listen(PORT, () => console.log(`Server listening on ${PORT}`));

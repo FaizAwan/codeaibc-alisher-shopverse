@@ -1,77 +1,75 @@
-/**
- * PostgreSQL database connection and helper functions.
- * Uses environment variables for configuration:
- *   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS
- * The module exports a `pool` (pg.Pool) and utility functions:
- *   query(text, params) – simple wrapper around pool.query
- *   ensureSuperAdmin() – creates a default super admin if none exists.
- */
+const { Pool } = require('pg');
+require('dotenv').config();
 
-require("dotenv").config();
-const { Pool } = require("pg");
-const bcrypt = require("bcrypt");
-
-// Create a connection pool using environment variables.
-// Fallback defaults are provided for local development.
 const pool = new Pool({
-  host: process.env.DB_HOST || "localhost",
-  port: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : 5432,
-  database: process.env.DB_NAME || "rsms",
-  user: process.env.DB_USER || "postgres",
-  password: process.env.DB_PASS || "",
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
+  host: process.env.DB_HOST,
+  port: process.env.DB_PORT,
+  database: process.env.DB_NAME,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASS,
 });
 
-/**
- * Simple query wrapper that logs errors.
- * @param {string} text - SQL query text
- * @param {Array<any>} params - Query parameters
- * @returns {Promise<import('pg').QueryResult>}
- */
-async function query(text, params = []) {
-  try {
-    return await pool.query(text, params);
-  } catch (err) {
-    console.error("Database query error:", err.message);
-    throw err;
-  }
-}
+/* -------------------------------------------------
+   CREATE / ALTER USERS TABLE (if not exists)
+   Added columns: trial_start TIMESTAMP, trial_end TIMESTAMP, trial_status TEXT
+------------------------------------------------- */
+const initDb = async () => {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      username VARCHAR(100) UNIQUE NOT NULL,
+      email VARCHAR(255) UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      trial_start TIMESTAMP,
+      trial_end TIMESTAMP,
+      trial_status VARCHAR(20) DEFAULT 'NONE'   -- NONE | ACTIVE | EXPIRED
+    );
+  `);
+};
+initDb().catch(err => console.error('DB init error:', err));
 
-/**
- * Ensures that a super admin user exists.
- * If no users are present, creates one using the SUPERADMIN_PASSWORD env var.
- * Password is hashed with bcrypt before storage.
- */
-async function ensureSuperAdmin() {
-  const res = await query(
-    `SELECT id FROM users WHERE role = 'superadmin' LIMIT 1;`
+/* -------------------------------------------------
+   Helper: create a new user and start a 14‑day trial
+------------------------------------------------- */
+const createUserWithTrial = async ({ username, email, passwordHash }) => {
+  const now = new Date();
+  const trialStart = now;
+  const trialEnd = new Date(now);
+  trialEnd.setDate(trialEnd.getDate() + 14); // 14‑day trial
+
+  const result = await pool.query(
+    `INSERT INTO users (username, email, password_hash, trial_start, trial_end, trial_status)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [username, email, passwordHash, trialStart, trialEnd, 'ACTIVE']
   );
-  if (res.rowCount > 0) {
-    console.log("Super admin already exists.");
-    return;
+  return result.rows[0];
+};
+
+/* -------------------------------------------------
+   Helper: fetch user by id and refresh trial status
+------------------------------------------------- */
+const getUserById = async (id) => {
+  const { rows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [id]);
+  if (rows.length === 0) return null;
+  const user = rows[0];
+
+  // Update trial status if needed
+  if (user.trial_status === 'ACTIVE' && user.trial_end) {
+    const now = new Date();
+    if (now > user.trial_end) {
+      await pool.query(
+        `UPDATE users SET trial_status = $1 WHERE id = $2`,
+        ['EXPIRED', id]
+      );
+      user.trial_status = 'EXPIRED';
+    }
   }
+  return user;
+};
 
-  const password =
-    process.env.SUPERADMIN_PASSWORD ||
-    "ChangeMe123!"; // fallback for local dev; should be overridden in production
-  const hash = await bcrypt.hash(password, 10);
-
-  // Insert a default super admin user.
-  await query(
-    `INSERT INTO users (email, password_hash, name, role, created_at)
-     VALUES ($1, $2, $3, $4, NOW())
-     RETURNING id;`,
-    ["admin@rsms.local", hash, "Super Admin", "superadmin"]
-  );
-
-  console.log("Super admin account created (email: admin@rsms.local).");
-}
-
-// Export the pool and helper functions.
 module.exports = {
   pool,
-  query,
-  ensureSuperAdmin,
+  createUserWithTrial,
+  getUserById,
 };
