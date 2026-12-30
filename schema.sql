@@ -86,10 +86,18 @@ CREATE INDEX IF NOT EXISTS idx_product_shop ON products(shop_id);
 CREATE TABLE IF NOT EXISTS customers (
   id SERIAL PRIMARY KEY,
   shop_id INTEGER NOT NULL REFERENCES shops(id),
-  name TEXT NOT NULL, phone TEXT, type TEXT DEFAULT 'Retail',
-  credit_limit NUMERIC(12,2) DEFAULT 0, active BOOLEAN NOT NULL DEFAULT true
+  name TEXT NOT NULL,
+  phone TEXT,
+  address TEXT,
+  notes TEXT,
+  type TEXT DEFAULT 'Retail',
+  credit_limit NUMERIC(12,2) DEFAULT 0,
+  opening_balance NUMERIC(12,2) DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_cust_shop ON customers(shop_id);
+CREATE INDEX IF NOT EXISTS idx_cust_phone ON customers(shop_id, phone);
 
 CREATE TABLE IF NOT EXISTS suppliers (
   id SERIAL PRIMARY KEY,

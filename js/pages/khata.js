@@ -1,20 +1,26 @@
 // Udhaar & Khata: customer receivables, receive payments, manual adjustments and statements.
+// Full customer management: Add, Edit, Delete (with confirmation) and search by name or mobile.
 import { store } from "../store.js";
 import { auth } from "../auth.js";
-import { h, money, toPaisa, pageHead, table, badge, fmtDateTime, openModal, toast, field, input, select, downloadCSV, refreshIcons } from "../ui.js";
+import { h, money, toPaisa, pageHead, table, badge, fmtDateTime, openModal, toast, confirmDialog, field, input, select, downloadCSV, refreshIcons } from "../ui.js";
+
+const PH_RE = /^(03\d{2}-?\d{7}|\+92\d{10}|0\d{2,3}-?\d{6,7})$/;
 
 export function renderKhata(root) {
   const user = auth.current();
   const canRecord = ["Owner", "Manager", "Cashier", "Accountant"].includes(user.role);
-  const canAdjust = ["Owner", "Manager", "Accountant"].includes(user.role);
+  const canManage = ["Owner", "Manager", "Accountant"].includes(user.role);
+  const canDelete = ["Owner", "Manager"].includes(user.role);
   const box = h("div");
-  const state = { filter: "all" };
+  const state = { filter: "all", q: "" };
 
   function balances() {
     const db = store.get();
+    const q = state.q.trim().toLowerCase();
     return db.customers
       .map((c) => ({ ...c, balance: store.customerBalance(c.id) }))
-      .filter((c) => (state.filter === "due" ? c.balance > 0 : true));
+      .filter((c) => (state.filter === "due" ? c.balance > 0 : true))
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.phone || "").replace(/[\s-]/g, "").includes(q.replace(/[\s-]/g, "")));
   }
 
   function paint() {
@@ -38,15 +44,85 @@ export function renderKhata(root) {
       }, f === "all" ? "All customers" : "With dues only"))));
 
     box.appendChild(table([
-      { label: "Customer", render: (c) => h("div", {}, h("strong", {}, c.name), h("div", { class: "muted small" }, c.phone || "No phone")) },
+      { label: "Customer", render: (c) => h("div", {},
+        h("strong", {}, c.name),
+        h("div", { class: "muted small" }, c.phone || "No phone"),
+        c.address ? h("div", { class: "muted small" }, c.address) : null,
+        c.notes ? h("div", { class: "muted small", title: c.notes }, `Note: ${c.notes}`) : null) },
+      { label: "Type", render: (c) => c.type || "Retail" },
       { label: "Credit limit", num: true, render: (c) => c.creditLimit ? money(c.creditLimit) : "No limit" },
       { label: "Balance", num: true, render: (c) => c.balance > 0 ? badge(money(c.balance), "warning") : money(c.balance) },
       { label: "Actions", render: (c) => h("div", { class: "toolbar", style: "margin:0" },
         canRecord ? h("button", { class: "btn btn-sm btn-primary", disabled: c.balance <= 0, onclick: () => receivePayment(c) }, "Receive payment") : null,
-        canAdjust ? h("button", { class: "btn btn-sm", onclick: () => adjustDialog(c) }, "Adjust") : null,
+        canManage ? h("button", { class: "btn btn-sm", "aria-label": `Edit ${c.name}`, onclick: () => customerForm(c) }, "Edit") : null,
+        canDelete ? h("button", { class: "btn btn-sm btn-ghost", "aria-label": `Delete ${c.name}`, onclick: () => removeCustomer(c) }, "Delete") : null,
         h("button", { class: "btn btn-sm btn-ghost", onclick: () => statement(c) }, "Statement")) },
-    ], rows, { empty: "No customers to show." }));
+    ], rows, { empty: state.q ? "No customers match your search." : "No customers yet. Use Add customer to create one." }));
     refreshIcons();
+  }
+
+  // Add (c = null) or Edit (c = existing customer). Opening balance only applies to new customers.
+  function customerForm(c) {
+    const isNew = !c;
+    const v = c || { name: "", phone: "", address: "", notes: "", type: "Retail", creditLimit: 0, openingBalance: 0 };
+    const name = input({ id: "kf-name", value: v.name, required: true });
+    const phone = input({ id: "kf-phone", value: v.phone || "", placeholder: "03XX-XXXXXXX", inputmode: "tel" });
+    const address = input({ id: "kf-address", value: v.address || "", placeholder: "Optional" });
+    const notes = h("textarea", { id: "kf-notes", rows: "2", placeholder: "Optional" }, v.notes || "");
+    const type = select(["Retail", "Wholesale", "Regular"].map((t) => ({ value: t, label: t })), { id: "kf-type" });
+    type.value = v.type;
+    const limit = input({ id: "kf-limit", type: "number", min: "0", step: "1", value: v.creditLimit / 100 });
+    const opening = isNew
+      ? input({ id: "kf-opening", type: "number", min: "0", step: "0.01", value: "0", placeholder: "0.00" })
+      : null;
+    const err = h("p", { class: "form-error", role: "alert" });
+    openModal({
+      title: isNew ? "Add customer" : `Edit customer: ${c.name}`,
+      body: h("div", { class: "form-grid" },
+        field("Customer name", name),
+        field("Mobile number", phone),
+        field("Address (optional)", address),
+        field("Customer notes (optional)", notes),
+        field("Type", type),
+        field("Credit limit (Rs., 0 = none)", limit),
+        isNew ? field("Opening balance / old Udhaar (Rs.)", opening) : null,
+        err),
+      actions: [
+        { label: "Cancel", onClick: (cl) => cl() },
+        { label: isNew ? "Save customer" : "Save changes", primary: true, onClick: (cl) => {
+          try {
+            if (!name.value.trim()) throw new Error("Customer name is required");
+            if (phone.value.trim() && !PH_RE.test(phone.value.trim())) throw new Error("Enter a valid Pakistani phone, e.g. 0321-5550001");
+            store.saveCustomer({
+              id: c?.id,
+              name: name.value.trim(),
+              phone: phone.value.trim(),
+              address: address.value.trim(),
+              notes: notes.value.trim(),
+              type: type.value,
+              creditLimit: toPaisa(limit.value),
+              openingBalance: isNew ? toPaisa(opening.value) : 0,
+            }, user.name);
+            cl();
+            toast(isNew ? "Customer saved permanently" : "Customer updated", "success");
+            paint();
+          } catch (e) { err.textContent = e.message; }
+        } },
+      ],
+    });
+  }
+
+  async function removeCustomer(c) {
+    const ok = await confirmDialog({
+      title: "Delete customer?",
+      message: `${c.name}${c.phone ? ` (${c.phone})` : ""} will be permanently removed from your records. Customers with transaction history are deactivated instead, so reports stay correct. This cannot be undone.`,
+      confirmText: "Delete customer",
+      danger: true,
+    });
+    if (!ok) return;
+    const res = store.deleteCustomer(c.id, user.name);
+    toast(res === "deactivated" ? "Customer deactivated (has transaction history)" : "Customer permanently deleted", "success");
+    paint();
   }
 
   function receivePayment(c) {
@@ -115,7 +191,16 @@ export function renderKhata(root) {
     });
   }
 
-  root.appendChild(pageHead("Udhaar & Khata", "Customer dues, payments received and statements", []));
+  const searchInput = input({
+    class: "grow", type: "search", placeholder: "Search customer by name or mobile number",
+    "aria-label": "Search customers by name or mobile number",
+    oninput: (e) => { state.q = e.target.value; paint(); },
+  });
+
+  root.appendChild(pageHead("Udhaar & Khata", "Customer dues, payments received and statements", canManage ? [
+    h("button", { class: "btn btn-primary", onclick: () => customerForm(null) }, h("i", { "data-lucide": "user-plus" }), "Add customer"),
+  ] : []));
+  root.appendChild(h("div", { class: "toolbar" }, searchInput));
   root.appendChild(h("section", { class: "card" }, box));
   paint();
 }

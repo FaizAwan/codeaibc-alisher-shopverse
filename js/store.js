@@ -249,18 +249,38 @@ export const store = {
     this.db.ledger.push({ id: uid("l_"), kind, partyId, date: new Date().toISOString(), ...entry });
   },
 
+  // ---------- Customers (full CRUD, persisted) ----------
   saveCustomer(data, user = "System") {
+    if (!data.name?.trim()) throw new Error("Customer name is required");
+    const name = data.name.trim();
+    const phone = (data.phone || "").trim();
+    const address = (data.address || "").trim();
+    const notes = (data.notes || "").trim();
+    const creditLimit = Number(data.creditLimit) || 0;
     if (data.id) {
       const c = this.db.customers.find((x) => x.id === data.id);
       if (!c) throw new Error("Customer not found");
-      Object.assign(c, { name: data.name, phone: data.phone || "", type: data.type || c.type, creditLimit: data.creditLimit || 0 });
+      Object.assign(c, { name, phone, address, notes, creditLimit, type: data.type || c.type });
       this.audit("Edited customer", c.name, user);
-    } else {
-      const c = { id: uid("cu_"), name: data.name, phone: data.phone || "", type: data.type || "Retail", creditLimit: data.creditLimit || 0, active: true };
-      this.db.customers.push(c);
-      this.audit("Added customer", c.name, user);
+      this.persist();
+      return c;
     }
+    const c = {
+      id: uid("cu_"), name, phone, address, notes, type: data.type || "Retail",
+      creditLimit, active: true, createdAt: new Date().toISOString(),
+    };
+    this.db.customers.push(c);
+    // Opening balance becomes the first Udhaar (debit) entry on the customer's ledger,
+    // so the outstanding balance and statement are correct from day one.
+    const opening = Number(data.openingBalance) || 0;
+    if (opening > 0) {
+      this.pushLedger("customer", c.id, {
+        description: "Opening balance", debit: opening, invoiceNo: "", by: user,
+      });
+    }
+    this.audit("Added customer", `${name}${opening ? ` (opening ${Math.round(opening / 100)} Rs.)` : ""}`, user);
     this.persist();
+    return c;
   },
   deleteCustomer(id, user = "System") {
     const hasHistory = this.db.sales.some((s) => s.customerId === id) || this.ledgerFor("customer", id).length > 0;
@@ -269,7 +289,10 @@ export const store = {
       if (c) c.active = false;
       this.audit("Deactivated customer", id, user);
     } else {
+      // No history: the customer is fully removed, together with any stray ledger rows,
+      // so it can never reappear after refresh or logout/login.
       this.db.customers = this.db.customers.filter((c) => c.id !== id);
+      this.db.ledger = this.db.ledger.filter((e) => !(e.kind === "customer" && e.partyId === id));
       this.audit("Removed customer", id, user);
     }
     this.persist();
