@@ -1,153 +1,173 @@
 /**
- * Simple client‑side store using localStorage.
- * Stores data for the demo app (products, parties, sales, etc.).
- * All data is kept as JSON strings under a single key "rsms_store".
+ * Simple in-memory store with persistence to localStorage.
+ * Used for demo data like parties, products, purchases, etc.
+ * All data is stored under a single key "rsms_store".
  */
 
-const STORE_KEY = "rsms_store";
+const STORAGE_KEY = "rsms_store";
 
 /**
- * Get the whole store object, creating an empty one if none exists.
- * @returns {object}
+ * Default empty state.
  */
-function getStore() {
-  const raw = localStorage.getItem(STORE_KEY);
-  if (raw) {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      // Corrupt data – reset
-      localStorage.removeItem(STORE_KEY);
-    }
+const defaultState = {
+  parties: [],      // customers and suppliers
+  products: [],     // inventory items
+  purchases: [],    // purchase records
+  sales: [],        // sales records
+  expenses: [],     // expense entries
+  settings: {
+    theme: "light",
+  },
+};
+
+/**
+ * Load the entire store from localStorage.
+ * Returns a deep clone to avoid accidental mutations.
+ */
+function loadStore() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (!raw) {
+    return { ...defaultState };
   }
-  const empty = {
-    products: [],
-    parties: [],
-    sales: [],
-    purchases: [],
-    expenses: [],
-    settings: {
-      theme: "light",
-    },
-  };
-  localStorage.setItem(STORE_KEY, JSON.stringify(empty));
-  return empty;
+  try {
+    const parsed = JSON.parse(raw);
+    return { ...defaultState, ...parsed };
+  } catch {
+    // Corrupted data – reset
+    localStorage.removeItem(STORAGE_KEY);
+    return { ...defaultState };
+  }
 }
 
 /**
- * Save the whole store object back to localStorage.
- * @param {object} store
+ * Save the entire store to localStorage.
+ * @param {object} state Full state object
  */
-function setStore(store) {
-  localStorage.setItem(STORE_KEY, JSON.stringify(store));
+function saveStore(state) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
 /**
- * Generic CRUD helpers.
+ * Public API – provides CRUD helpers for each entity type.
  */
 export const store = {
-  // Products
-  getProducts() {
-    return getStore().products.slice();
-  },
-  addProduct(product) {
-    const storeData = getStore();
-    product.id = Date.now();
-    storeData.products.push(product);
-    setStore(storeData);
-    return product;
-  },
-  updateProduct(id, updates) {
-    const storeData = getStore();
-    const prod = storeData.products.find((p) => p.id === id);
-    if (!prod) throw new Error("Product not found");
-    Object.assign(prod, updates);
-    setStore(storeData);
-    return prod;
-  },
-  deleteProduct(id) {
-    const storeData = getStore();
-    storeData.products = storeData.products.filter((p) => p.id !== id);
-    setStore(storeData);
-  },
-
-  // Parties (customers / suppliers)
+  // Parties
   getParties() {
-    return getStore().parties.slice();
+    return loadStore().parties.slice();
   },
   addParty(party) {
-    const storeData = getStore();
+    const state = loadStore();
     party.id = Date.now();
-    storeData.parties.push(party);
-    setStore(storeData);
+    state.parties.push(party);
+    saveStore(state);
     return party;
   },
-  updateParty(id, updates) {
-    const storeData = getStore();
-    const p = storeData.parties.find((pt) => pt.id === id);
-    if (!p) throw new Error("Party not found");
-    Object.assign(p, updates);
-    setStore(storeData);
-    return p;
+  updateParty(updated) {
+    const state = loadStore();
+    const idx = state.parties.findIndex((p) => p.id === updated.id);
+    if (idx !== -1) {
+      state.parties[idx] = { ...state.parties[idx], ...updated };
+      saveStore(state);
+      return state.parties[idx];
+    }
+    return null;
   },
   deleteParty(id) {
-    const storeData = getStore();
-    storeData.parties = storeData.parties.filter((pt) => pt.id !== id);
-    setStore(storeData);
+    const state = loadStore();
+    state.parties = state.parties.filter((p) => p.id !== id);
+    saveStore(state);
   },
 
-  // Sales
-  getSales() {
-    return getStore().sales.slice();
+  // Products
+  getProducts() {
+    return loadStore().products.slice();
   },
-  addSale(sale) {
-    const storeData = getStore();
-    sale.id = Date.now();
-    sale.date = new Date().toISOString();
-    storeData.sales.push(sale);
-    setStore(storeData);
-    return sale;
+  addProduct(product) {
+    const state = loadStore();
+    product.id = Date.now();
+    product.stock = Number(product.stock) || 0;
+    state.products.push(product);
+    saveStore(state);
+    return product;
+  },
+  updateProduct(updated) {
+    const state = loadStore();
+    const idx = state.products.findIndex((p) => p.id === updated.id);
+    if (idx !== -1) {
+      state.products[idx] = { ...state.products[idx], ...updated };
+      saveStore(state);
+      return state.products[idx];
+    }
+    return null;
+  },
+  deleteProduct(id) {
+    const state = loadStore();
+    state.products = state.products.filter((p) => p.id !== id);
+    saveStore(state);
   },
 
   // Purchases
   getPurchases() {
-    return getStore().purchases.slice();
+    return loadStore().purchases.slice();
   },
   addPurchase(purchase) {
-    const storeData = getStore();
+    const state = loadStore();
     purchase.id = Date.now();
-    purchase.date = new Date().toISOString();
-    storeData.purchases.push(purchase);
-    setStore(storeData);
+    purchase.date = purchase.date || new Date().toISOString();
+    state.purchases.push(purchase);
+    // Update product stock
+    const prod = state.products.find((p) => p.id === purchase.productId);
+    if (prod) {
+      prod.stock = (Number(prod.stock) || 0) + Number(purchase.quantity);
+    }
+    saveStore(state);
     return purchase;
+  },
+
+  // Sales
+  getSales() {
+    return loadStore().sales.slice();
+  },
+  addSale(sale) {
+    const state = loadStore();
+    sale.id = Date.now();
+    sale.date = sale.date || new Date().toISOString();
+    state.sales.push(sale);
+    // Decrease product stock
+    const prod = state.products.find((p) => p.id === sale.productId);
+    if (prod) {
+      prod.stock = (Number(prod.stock) || 0) - Number(sale.quantity);
+    }
+    saveStore(state);
+    return sale;
   },
 
   // Expenses
   getExpenses() {
-    return getStore().expenses.slice();
+    return loadStore().expenses.slice();
   },
   addExpense(expense) {
-    const storeData = getStore();
+    const state = loadStore();
     expense.id = Date.now();
-    expense.date = new Date().toISOString();
-    storeData.expenses.push(expense);
-    setStore(storeData);
+    expense.date = expense.date || new Date().toISOString();
+    state.expenses.push(expense);
+    saveStore(state);
     return expense;
   },
 
   // Settings
   getSettings() {
-    return getStore().settings;
+    return loadStore().settings;
   },
-  updateSettings(updates) {
-    const storeData = getStore();
-    Object.assign(storeData.settings, updates);
-    setStore(storeData);
-    return storeData.settings;
+  updateSettings(newSettings) {
+    const state = loadStore();
+    state.settings = { ...state.settings, ...newSettings };
+    saveStore(state);
+    return state.settings;
   },
 
-  // Utility – clear all data (used in dev)
+  // Utility – clear everything (used for demo reset)
   clearAll() {
-    localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem(STORAGE_KEY);
   },
 };
