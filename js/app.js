@@ -1,4 +1,4 @@
-// Entry point: boots the app, restores the session from the server, loads products, then renders.
+// Entry point: boots the app, restores the session, loads shop data, then renders.
 import { store } from "./store.js";
 import { auth } from "./auth.js";
 import { h, toast, refreshIcons, applyLocaleSettings } from "./ui.js";
@@ -19,7 +19,7 @@ function applyTheme() {
   refreshIcons();
 }
 
-function buildNav() {
+function buildSidebar() {
   const user = auth.current();
   const nav = document.getElementById("nav");
   nav.innerHTML = "";
@@ -71,17 +71,19 @@ function subscriptionBanner() {
 export function render() {
   const user = auth.current();
   if (!user) return showLogin();
-  // Registration/demo pages render on the login screen even while signed out.
   const id = currentRouteId();
   const route = routes[id];
   if (!route.roles.includes(user.role)) {
-    location.hash = "#/dashboard";
+    // Never trap the user on a page their role cannot open: send them to the
+    // first page they ARE allowed to open (e.g. Super Admin lands on admin).
+    const fallback = navItems.find((i) => i.roles.includes(user.role));
+    location.hash = fallback ? `#/${fallback.id}` : "";
     return;
   }
   state.route = id;
   document.getElementById("login-view").hidden = true;
   document.getElementById("app-view").hidden = false;
-  buildNav();
+  buildSidebar();
   document.querySelectorAll(".nav-link").forEach((a) => {
     if (a.dataset.route === id) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -122,12 +124,12 @@ function showLogin() {
   refreshIcons();
 }
 
-// Fetches the signed-in shop's products from the database. Failure is shown, never hidden.
+// Loads the signed-in shop's data. Failures are shown, never hidden.
 async function loadShopData() {
   try {
     await store.loadProducts();
   } catch (err) {
-    toast(`Could not load products: ${err.message}`, "error");
+    toast(`Could not load shop data: ${err.message}`, "error");
   }
 }
 
@@ -150,7 +152,7 @@ function bindShell() {
     menuBtn.setAttribute("aria-expanded", String(open));
   });
   window.addEventListener("hashchange", () => {
-    // Signed-out users can move between login and register screens.
+    // Signed-out users can move between the login and register screens.
     if (!auth.current() && (location.hash.startsWith("#/register") || location.hash.startsWith("#/login"))) {
       showLogin();
       return;
@@ -169,7 +171,8 @@ async function boot() {
   store.init();
   applyTheme();
   bindShell();
-  // Restore the server session. If the token is still valid, reload products from the database.
+  // Restore the session. For server sessions the token is re-validated;
+  // local (offline) sessions are refreshed from the stored account.
   const user = await auth.restore();
   if (user) {
     await loadShopData();
@@ -180,7 +183,7 @@ async function boot() {
   if (!location.hash) location.hash = user ? "#/dashboard" : "";
 }
 
-// Lucide and Chart.js load with defer; wait for them before first render.
+// Lucide and Chart.js load with defer; wait for them before the first render.
 window.addEventListener("load", () => {
   boot();
 });
